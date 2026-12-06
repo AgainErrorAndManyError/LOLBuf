@@ -31,4 +31,6 @@ pub mod names {
     pub const GAME_ENDED: &str = "game-ended";
     /// `{ puuid, inGame }` — свежий результат spectator по игроку.
     pub const LIVE_STATUS: &str = "live-status";
+    /// `{ from, to }` — ключ Riot из другого проекта: PUUID игрока сменился, UI заменяет старый на новый.
+    pub const ACCOUNT_REBOUND: &str = "account-rebound";
 }

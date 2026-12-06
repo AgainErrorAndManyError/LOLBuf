@@ -4,6 +4,8 @@
 //!                                                        затем повторное чтение из кэша (должно быть 0 запросов)
 //! cargo run --example smoke -- season "Aluna#11111" 30  докачка сезона (P3), не больше 30 матчей
 //! cargo run --example smoke -- add "Aluna#light" ...    добавить свои аккаунты (без синка: его сделает приложение)
+//! cargo run --example smoke -- rekey                     после смены ключа: проверка проекта, перепривязка
+//!                                                        своих аккаунтов и синк выбранного
 //! cargo run --example smoke -- status                    что лежит в базе (0 запросов)
 //!
 //! База — та же, что у приложения: %APPDATA%\LolBuff\lolbuff.db.
@@ -15,7 +17,7 @@ use lolbuff_lib::emit::LogEmitter;
 use lolbuff_lib::riot::Priority;
 use lolbuff_lib::service;
 use lolbuff_lib::state::Core;
-use lolbuff_lib::sync::{profile, season};
+use lolbuff_lib::sync::{profile, rebind, season};
 
 fn split_riot_id(s: &str) -> (String, String) {
     match s.rsplit_once('#') {
@@ -47,6 +49,8 @@ async fn main() {
             core.select(&puuid).expect("select");
             let rep = profile::sync_profile(&core, &puuid, Priority::Interactive, None).await.expect("sync_profile");
             log::info!("СИНК: новых матчей {}, запросов {}", rep.new_matches, rep.requests);
+            // После смены ключа синк мог перепривязать аккаунт на новый PUUID.
+            let puuid = core.db.canonical(&puuid).expect("canonical");
 
             let p = service::profile_from_db(&core, &puuid).expect("profile");
             for e in p.solo.iter().chain(p.flex.iter()) {
@@ -117,6 +121,24 @@ async fn main() {
                 log::info!("иконка {path}: {status} {mime} {} байт за {} мс", body.len(), t.elapsed().as_millis());
             }
             log::info!("кэш: {}", core.ddragon.cache_dir().display());
+        }
+        "rekey" => {
+            let before: Vec<String> = core.db.own_accounts().expect("own").iter().map(|a| a.puuid.clone()).collect();
+            let n = rebind::check_key_project(&core, Priority::Interactive).await.expect("check_key_project");
+            let r1 = core.riot.request_count() - r0;
+            let after: Vec<String> = core.db.own_accounts().expect("own").iter().map(|a| a.puuid.clone()).collect();
+            log::info!("ПРОВЕРКА КЛЮЧА: перепривязано {n}, запросов {r1}");
+            for (b, a) in before.iter().zip(&after) {
+                log::info!("  {}… → {}… (старый → новый: {})", &b[..8], &a[..8], core.db.canonical(b).expect("canon") == *a);
+            }
+            if let Some(puuid) = core.selected_own() {
+                let rep = profile::sync_profile(&core, &puuid, Priority::Interactive, None).await.expect("sync_profile");
+                let p = service::profile_from_db(&core, &puuid).expect("profile");
+                log::info!("СИНК {}#{}: новых матчей {}, запросов {}", p.account.game_name, p.account.tag_line, rep.new_matches, rep.requests);
+            }
+            // Повторная проверка — PUUID уже свои, перепривязки нет.
+            let n2 = rebind::check_key_project(&core, Priority::Interactive).await.expect("check again");
+            assert_eq!(n2, 0);
         }
         "add" => {
             for riot_id in &args[1..] {

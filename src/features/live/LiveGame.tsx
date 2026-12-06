@@ -200,7 +200,7 @@ function PlayerRow({ p, self, forms, layout, size: z, rowH }: { p: LiveParticipa
         <div className="flex min-w-0 items-center gap-2">
           <button
             type="button"
-            onClick={() => openProfile(p.puuid)}
+            onClick={() => openProfile(p)}
             disabled={self}
             className={cx('min-w-0 truncate text-left font-medium', z.name, self ? 'cursor-default text-brass' : 'hover:underline hover:underline-offset-2')}
             title={self ? undefined : `Открыть профиль ${p.riotIdGameName}#${p.riotIdTagline}`}

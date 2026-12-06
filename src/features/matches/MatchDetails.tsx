@@ -95,7 +95,7 @@ function PlayerRow({ p, self, rank, maxDmg }: { p: ParticipantStatsDto; self: bo
         <div className="ml-1 min-w-0">
           <button
             type="button"
-            onClick={() => openProfile(p.puuid)}
+            onClick={() => openProfile(p)}
             disabled={self}
             className={cx('block max-w-full truncate text-left text-sm font-medium', self ? 'cursor-default text-brass' : 'text-ink hover:underline hover:underline-offset-2')}
             title={self ? undefined : `Открыть профиль ${p.riotIdGameName}#${p.riotIdTagline}`}

@@ -51,6 +51,11 @@ async fn run_once(core: &Arc<Core>) {
                 if r.complete { ", сезон докачан" } else { "" }
             ),
             Err(AppError::KeyExpired) => return,
+            Err(e) if e.puuid_unknown() => match super::rebind::relink(core, &a.puuid, Priority::Background).await {
+                // PUUID сменился — следующий проход цикла докачает уже под новым.
+                Ok(Some(_)) => core.backfill_wakeup.notify_one(),
+                _ => log::warn!("докачка сезона {}: игрок не найден", a.riot_id()),
+            },
             Err(e) => log::warn!("докачка сезона {} прервана: {e}", a.riot_id()),
         }
     }

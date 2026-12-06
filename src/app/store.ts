@@ -33,6 +33,8 @@ interface UiState {
   toggleExpanded: (matchId: string) => void;
   setKeyStatus: (s: KeyStatus) => void;
   bumpLiveEpoch: () => void;
+  /** PUUID игрока сменился (ключ Riot другого проекта): заменить старый на новый. */
+  rebindPuuid: (from: string, to: string) => void;
 }
 
 export const useUi = create<UiState>()(
@@ -70,6 +72,12 @@ export const useUi = create<UiState>()(
         }),
       setKeyStatus: (keyStatus) => set({ keyStatus }),
       bumpLiveEpoch: () => set((s) => ({ liveEpoch: s.liveEpoch + 1 })),
+      rebindPuuid: (from, to) =>
+        set((s) => ({
+          selectedPuuid: s.selectedPuuid === from ? to : s.selectedPuuid,
+          foreign: s.foreign?.puuid === from ? { ...s.foreign, puuid: to } : s.foreign,
+          recentSearches: s.recentSearches.map((r) => (r.puuid === from ? { ...r, puuid: to } : r)),
+        })),
     }),
     {
       name: 'lolbuff.ui',

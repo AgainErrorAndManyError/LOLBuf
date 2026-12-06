@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use tokio::task::JoinSet;
 
-use super::lp;
+use super::{lp, rebind};
 use crate::db::{match_num, now_ms, AccountRow, QUEUES};
 use crate::dto::SyncProgressDto;
 use crate::error::{AppError, AppResult};
@@ -29,24 +29,36 @@ pub struct SyncReport {
 
 /// Аккаунт по puuid. Если в базе нет: Riot ID из уже скачанных матчей (0 запросов) или account-v1, плюс summoner-v4.
 pub async fn ensure_account(core: &Arc<Core>, puuid: &str, prio: Priority) -> AppResult<AccountRow> {
-    if let Some(a) = core.db.account(puuid)? {
+    let mut puuid = core.db.canonical(puuid)?;
+    if let Some(a) = core.db.account(&puuid)? {
         return Ok(a);
     }
     if puuid.starts_with("bot-") {
         return Err(AppError::NotFound);
     }
-    let (name, tag) = match core.db.latest_riot_id(puuid)? {
+    let (name, tag) = match core.db.latest_riot_id(&puuid)? {
         Some(id) => id,
         None => {
-            let acc = core.riot.account_by_puuid(prio, puuid).await?.ok_or(AppError::NotFound)?;
+            let acc = core.riot.account_by_puuid(prio, &puuid).await?.ok_or(AppError::NotFound)?;
             (acc.game_name.unwrap_or_default(), acc.tag_line.unwrap_or_default())
         }
     };
-    core.db.upsert_identity(puuid, &name, &tag)?;
-    if let Some(s) = core.riot.summoner_by_puuid(prio, puuid).await? {
-        core.db.update_summoner(puuid, s.profile_icon_id, s.summoner_level, now_ms())?;
+    core.db.upsert_identity(&puuid, &name, &tag)?;
+    let summoner = match core.riot.summoner_by_puuid(prio, &puuid).await {
+        // PUUID из матча, скачанного со старым ключом: находим игрока по Riot ID.
+        Err(e) if e.puuid_unknown() => match rebind::relink(core, &puuid, prio).await? {
+            Some(new) => {
+                puuid = new;
+                core.riot.summoner_by_puuid(prio, &puuid).await?
+            }
+            None => return Err(e),
+        },
+        r => r?,
+    };
+    if let Some(s) = summoner {
+        core.db.update_summoner(&puuid, s.profile_icon_id, s.summoner_level, now_ms())?;
     }
-    core.db.account(puuid)?.ok_or(AppError::NotFound)
+    core.db.account(&puuid)?.ok_or(AppError::NotFound)
 }
 
 /// Поиск по Riot ID: account-v1 → summoner-v4. Свои и недавно найденные — из базы, без запросов.
@@ -72,7 +84,24 @@ pub async fn lookup(core: &Arc<Core>, game_name: &str, tag_line: &str) -> AppRes
 
 /// Полная синхронизация профиля. `fresh_after` — пропустить, если профиль уже обновлён после этого момента
 /// (пока ждали блокировку, его синхронизировала другая задача).
+/// Если Riot не узнал PUUID (ключ другого проекта), игрок один раз перепривязывается по Riot ID и синк повторяется.
 pub async fn sync_profile(core: &Arc<Core>, puuid: &str, prio: Priority, fresh_after: Option<i64>) -> AppResult<SyncReport> {
+    let puuid = core.db.canonical(puuid)?;
+    match sync_once(core, &puuid, prio, fresh_after).await {
+        Err(e) if e.puuid_unknown() => {
+            if core.db.account(&puuid)?.is_none() {
+                return Err(e);
+            }
+            match rebind::relink(core, &puuid, prio).await? {
+                Some(new) => sync_once(core, &new, prio, fresh_after).await,
+                None => Err(e),
+            }
+        }
+        r => r,
+    }
+}
+
+async fn sync_once(core: &Arc<Core>, puuid: &str, prio: Priority, fresh_after: Option<i64>) -> AppResult<SyncReport> {
     let lock = core.sync_lock(puuid);
     let _guard = lock.lock().await;
     let acc = ensure_account(core, puuid, prio).await?;

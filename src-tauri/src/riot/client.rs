@@ -174,6 +174,15 @@ impl RiotClient {
                     backoff *= 2;
                     continue;
                 }
+                400 => {
+                    // PUUID, зашифрованный под другой проект (сменили ключ), Riot отвергает так: «Exception decrypting …».
+                    let body = resp.text().await.unwrap_or_default();
+                    if body.to_ascii_lowercase().contains("decrypt") {
+                        self.set_key_state(true);
+                        return Err(AppError::ForeignPuuid);
+                    }
+                    return Err(AppError::Network(format!("Riot API ответил 400: {}", body.chars().take(200).collect::<String>())));
+                }
                 _ => return Err(AppError::Network(format!("Riot API ответил {status}"))),
             }
         }

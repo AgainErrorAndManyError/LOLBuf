@@ -291,6 +291,14 @@ export function onLiveStatus(cb: (e: { puuid: string; inGame: boolean }) => void
   return subscribe('live-status', cb);
 }
 
+/**
+ * Ключ Riot сменили на ключ другого проекта: PUUID игрока теперь другой (Riot шифрует их по проектам).
+ * Бэкенд уже перенёс данные; UI заменяет старый PUUID на новый в выборе и открытых профилях.
+ */
+export function onAccountRebound(cb: (e: { from: string; to: string }) => void): () => void {
+  return subscribe('account-rebound', cb);
+}
+
 // ——— Только для макета ———
 
 export const mock = {

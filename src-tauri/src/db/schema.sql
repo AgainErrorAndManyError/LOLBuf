@@ -91,6 +91,13 @@ CREATE TABLE IF NOT EXISTS match_lp (
     PRIMARY KEY (match_id, puuid)
 );
 
+-- PUUID шифруется отдельно для каждого проекта Riot: после смены ключа на ключ другого проекта
+-- у игрока новый PUUID. Старый → новый, чтобы запросы UI со старым PUUID находили данные.
+CREATE TABLE IF NOT EXISTS puuid_alias (
+    old TEXT PRIMARY KEY,
+    new TEXT NOT NULL
+);
+
 -- Последний ответ league-v4 по игроку. Строка с queue = '' — «ранга нет, проверено».
 CREATE TABLE IF NOT EXISTS rank_cache (
     puuid      TEXT NOT NULL,

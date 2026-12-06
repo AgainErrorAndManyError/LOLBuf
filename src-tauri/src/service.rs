@@ -22,7 +22,7 @@ use crate::riot::scheduler::RateStatus;
 use crate::riot::Priority;
 use crate::state::Core;
 use crate::sync::events::{apply_live, match_id_of, LIVE_FRESH};
-use crate::sync::{lp, profile};
+use crate::sync::{lp, profile, rebind};
 
 /// Ранги других игроков (раскрытый матч) живут в кэше час.
 const RANK_TTL_MS: i64 = 3_600_000;
@@ -50,7 +50,8 @@ pub async fn lookup_riot_id(core: &Arc<Core>, game_name: &str, tag_line: &str) -
 }
 
 pub async fn add_account(core: &Arc<Core>, puuid: &str) -> AppResult<AccountDto> {
-    profile::ensure_account(core, puuid, Priority::Interactive).await?;
+    let puuid = profile::ensure_account(core, puuid, Priority::Interactive).await?.puuid;
+    let puuid = puuid.as_str();
     core.db.set_own(puuid, now_ms())?;
     // ±LP для нового своего аккаунта считаем со следующей игры: снимок «сейчас» сделает синхронизация.
     let c = core.clone();
@@ -69,18 +70,20 @@ pub async fn get_account(core: &Arc<Core>, puuid: &str) -> AppResult<AccountDto>
 }
 
 /// Профиль ни разу не синхронизирован — синхронизировать сейчас (остальные вызовы подождут его же).
-async fn ensure_synced(core: &Arc<Core>, puuid: &str) -> AppResult<()> {
+/// Возвращает актуальный PUUID: после смены ключа он мог смениться (см. `sync::rebind`).
+async fn ensure_synced(core: &Arc<Core>, puuid: &str) -> AppResult<String> {
     let acc = profile::ensure_account(core, puuid, Priority::Interactive).await?;
     if acc.updated_at == 0 {
-        profile::sync_profile(core, puuid, Priority::Interactive, Some(1)).await?;
+        profile::sync_profile(core, &acc.puuid, Priority::Interactive, Some(1)).await?;
     }
-    Ok(())
+    core.db.canonical(&acc.puuid)
 }
 
 // ——— Профиль ———
 
 pub async fn get_profile(core: &Arc<Core>, puuid: &str) -> AppResult<ProfileDto> {
     let acc = profile::ensure_account(core, puuid, Priority::Interactive).await?;
+    let puuid = acc.puuid.as_str();
     let now = now_ms();
     if acc.updated_at == 0 {
         profile::sync_profile(core, puuid, Priority::Interactive, Some(1)).await?;
@@ -93,7 +96,7 @@ pub async fn get_profile(core: &Arc<Core>, puuid: &str) -> AppResult<ProfileDto>
             }
         });
     }
-    profile_from_db(core, puuid)
+    profile_from_db(core, &core.db.canonical(puuid)?)
 }
 
 pub fn profile_from_db(core: &Arc<Core>, puuid: &str) -> AppResult<ProfileDto> {
@@ -115,10 +118,11 @@ pub fn profile_from_db(core: &Arc<Core>, puuid: &str) -> AppResult<ProfileDto> {
 
 pub async fn refresh_profile(core: &Arc<Core>, puuid: &str) -> AppResult<AccountDto> {
     profile::sync_profile(core, puuid, Priority::Interactive, None).await?;
-    Ok(core.db.account(puuid)?.ok_or(AppError::NotFound)?.to_dto())
+    Ok(core.db.account(&core.db.canonical(puuid)?)?.ok_or(AppError::NotFound)?.to_dto())
 }
 
 pub async fn get_lp_history(core: &Arc<Core>, puuid: &str, queue: &str) -> AppResult<Vec<LpPointDto>> {
+    let puuid = &core.db.canonical(puuid)?;
     let own = core.db.account(puuid)?.is_some_and(|a| a.is_own);
     if !own {
         return Ok(Vec::new());
@@ -127,7 +131,7 @@ pub async fn get_lp_history(core: &Arc<Core>, puuid: &str, queue: &str) -> AppRe
 }
 
 pub async fn get_play_style(core: &Arc<Core>, puuid: &str) -> AppResult<PlayStyleDto> {
-    ensure_synced(core, puuid).await?;
+    let puuid = &ensure_synced(core, puuid).await?;
     let rows = core.db.stat_rows(puuid, &[420, 440], core.season_start_ms(), None)?;
     let mut roles = empty_roles();
     let mut classes: HashMap<String, i64> = HashMap::new();
@@ -147,7 +151,7 @@ pub async fn get_play_style(core: &Arc<Core>, puuid: &str) -> AppResult<PlayStyl
 }
 
 pub async fn get_season_champions(core: &Arc<Core>, puuid: &str, group: &str) -> AppResult<Vec<ChampionSeasonStatDto>> {
-    ensure_synced(core, puuid).await?;
+    let puuid = &ensure_synced(core, puuid).await?;
     let rows = core.db.stat_rows(puuid, group_queues(group), core.season_start_ms(), None)?;
     let mut by: HashMap<i32, Vec<&StatRow>> = HashMap::new();
     for r in &rows {
@@ -178,7 +182,7 @@ pub async fn get_season_champions(core: &Arc<Core>, puuid: &str, group: &str) ->
 // ——— Матчи ———
 
 pub async fn get_recent_summary(core: &Arc<Core>, puuid: &str, filter: &str) -> AppResult<RecentSummaryDto> {
-    ensure_synced(core, puuid).await?;
+    let puuid = &ensure_synced(core, puuid).await?;
     let rows = core.db.stat_rows(puuid, filter_queues(filter), core.season_start_ms(), Some(20))?;
     let n = rows.len() as i64;
     let d = n.max(1) as f64;
@@ -226,7 +230,7 @@ pub async fn get_recent_summary(core: &Arc<Core>, puuid: &str, filter: &str) -> 
 }
 
 pub async fn get_matches(core: &Arc<Core>, puuid: &str, filter: &str, offset: i64, count: i64) -> AppResult<MatchPageDto> {
-    ensure_synced(core, puuid).await?;
+    let puuid = &ensure_synced(core, puuid).await?;
     let queues = filter_queues(filter);
     let season = core.season_start_ms();
     let count = count.clamp(1, 100);
@@ -267,9 +271,11 @@ pub async fn get_ranks(core: &Arc<Core>, puuids: &[String]) -> AppResult<HashMap
     let now = now_ms();
     let mut out = HashMap::new();
     let mut set = JoinSet::new();
-    for p in puuids {
+    // Ответ — по тем PUUID, что прислал UI; читаем и пишем — по актуальным (после смены ключа).
+    let canon: HashMap<&String, String> = puuids.iter().map(|p| Ok((p, core.db.canonical(p)?))).collect::<AppResult<_>>()?;
+    for (asked, p) in &canon {
         if p.starts_with("bot-") {
-            out.insert(p.clone(), None);
+            out.insert((*asked).clone(), None);
             continue;
         }
         let (_, fetched) = core.db.league(p)?;
@@ -290,13 +296,13 @@ pub async fn get_ranks(core: &Arc<Core>, puuids: &[String]) -> AppResult<HashMap
             return Err(AppError::KeyExpired);
         }
     }
-    for p in puuids {
-        if out.contains_key(p) {
+    for (asked, p) in &canon {
+        if out.contains_key(*asked) {
             continue;
         }
         let (entries, _) = core.db.league(p)?;
         let pick = entries.iter().find(|e| e.queue == "RANKED_SOLO_5x5").or_else(|| entries.iter().find(|e| e.queue == "RANKED_FLEX_SR"));
-        out.insert(p.clone(), pick.map(|e| RankDto { tier: e.tier.clone(), division: e.division.clone(), lp: e.lp }));
+        out.insert((*asked).clone(), pick.map(|e| RankDto { tier: e.tier.clone(), division: e.division.clone(), lp: e.lp }));
     }
     Ok(out)
 }
@@ -304,6 +310,7 @@ pub async fn get_ranks(core: &Arc<Core>, puuids: &[String]) -> AppResult<HashMap
 // ——— Текущая игра (этап 2: базовые данные spectator, без загрузки истории игроков) ———
 
 pub async fn get_live_game(core: &Arc<Core>, puuid: &str) -> AppResult<Option<LiveGameDto>> {
+    let puuid = &core.db.canonical(puuid)?;
     let cached = core.live.lock().unwrap().get(puuid).filter(|e| e.fetched_at.elapsed() < LIVE_FRESH).map(|e| e.game.clone());
     let game = match cached {
         Some(g) => g,
@@ -383,23 +390,23 @@ pub fn api_status(core: &Arc<Core>) -> ApiStatusDto {
     ApiStatusDto { key_status: if !usable || core.riot.key_expired() { "expired" } else { "ok" } }
 }
 
-/// «Перечитать»: заново читаем .env и проверяем ключ одним запросом (summoner-v4 выбранного аккаунта).
+/// «Перечитать»: заново читаем .env и проверяем ключ одним запросом (account-v1 своего аккаунта).
+/// Тот же запрос показывает, не из другого ли проекта новый ключ: тогда свои аккаунты перепривязываются.
 pub async fn reload_env(core: &Arc<Core>) -> AppResult<ApiStatusDto> {
     let cfg = core.reload_config();
     let status = if !cfg.api_key.is_usable() {
         "expired"
-    } else if let Some(puuid) = core.selected_own() {
-        match core.riot.summoner_by_puuid(Priority::Interactive, &puuid).await {
-            Ok(Some(s)) => {
-                core.db.update_summoner(&puuid, s.profile_icon_id, s.summoner_level, now_ms())?;
+    } else {
+        match rebind::check_key_project(core, Priority::Interactive).await {
+            Ok(n) => {
+                if n > 0 {
+                    log::info!("перепривязано своих аккаунтов: {n}");
+                }
                 "ok"
             }
-            Ok(None) => "ok",
             Err(AppError::KeyExpired) => "expired",
             Err(e) => return Err(e),
         }
-    } else {
-        "ok"
     };
     core.emitter.emit(names::API_STATUS, serde_json::json!({ "keyStatus": status }));
     if status == "ok" {
@@ -409,7 +416,7 @@ pub async fn reload_env(core: &Arc<Core>) -> AppResult<ApiStatusDto> {
 }
 
 pub fn select_account(core: &Arc<Core>, puuid: &str) -> AppResult<()> {
-    core.select(puuid)
+    core.select(&core.db.canonical(puuid)?)
 }
 
 #[derive(Debug, Clone, Serialize)]

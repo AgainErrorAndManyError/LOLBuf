@@ -3,6 +3,7 @@
 pub mod events;
 pub mod lp;
 pub mod profile;
+pub mod rebind;
 pub mod season;
 
 use std::sync::Arc;
@@ -33,9 +34,19 @@ pub async fn startup(core: Arc<Core>) {
         let c = core.clone();
         tokio::spawn(async move { rate_ticker(c).await });
     }
+    // Ключ могли сменить на ключ другого проекта: тогда PUUID в базе чужие (1 запрос).
+    match rebind::check_key_project(&core, Priority::Profile).await {
+        Ok(0) => {}
+        Ok(n) => log::info!("перепривязано своих аккаунтов: {n}"),
+        Err(e) => log::warn!("проверка PUUID после смены ключа: {e}"),
+    }
     events::start(&core, vec![Arc::new(events::SpectatorPoller)]);
 
-    if let Ok(mut own) = core.db.own_accounts() {
+    let own = core.db.own_accounts();
+    if let Err(e) = &own {
+        log::warn!("свои аккаунты не прочитаны: {e}");
+    }
+    if let Ok(mut own) = own {
         let selected = core.selected_own();
         own.sort_by_key(|a| Some(&a.puuid) != selected.as_ref());
         for a in own {

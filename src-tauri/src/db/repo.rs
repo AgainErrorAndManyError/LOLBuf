@@ -274,6 +274,48 @@ impl Db {
         self.with(|c| c.execute("UPDATE accounts SET season_done_at = ?2 WHERE puuid = ?1", params![puuid, at]).map(|_| ()))
     }
 
+    // ——— Смена PUUID (ключ другого проекта Riot) ———
+
+    /// Актуальный PUUID: если этот уже перепривязан, вернуть новый.
+    pub fn canonical(&self, puuid: &str) -> AppResult<String> {
+        self.with(|c| {
+            let new: Option<String> = c.query_row("SELECT new FROM puuid_alias WHERE old = ?1", [puuid], |r| r.get(0)).optional()?;
+            Ok(new.unwrap_or_else(|| puuid.to_string()))
+        })
+    }
+
+    /// Перенести все данные игрока со старого PUUID на новый одной транзакцией.
+    /// Если под новым PUUID уже что-то есть (игрока нашли заново после смены ключа), строки старого
+    /// дополняют их: свой/не свой, порядок вкладок и история LP берутся из старой записи.
+    pub fn rebind_puuid(&self, old: &str, new: &str) -> AppResult<()> {
+        if old == new {
+            return Ok(());
+        }
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let old_exists = tx.query_row("SELECT 1 FROM accounts WHERE puuid = ?1", [old], |_| Ok(())).optional()?.is_some();
+            if old_exists {
+                let new_own: bool = tx
+                    .query_row("SELECT is_own FROM accounts WHERE puuid = ?1", [new], |r| r.get(0))
+                    .optional()?
+                    .unwrap_or(false);
+                tx.execute("DELETE FROM accounts WHERE puuid = ?1", [new])?;
+                tx.execute("UPDATE accounts SET puuid = ?2, is_own = MAX(is_own, ?3) WHERE puuid = ?1", params![old, new, new_own])?;
+            }
+            // Матч скачан один раз, поэтому (match_id, новый puuid) обычно свободен; OR IGNORE — на всякий случай.
+            for table in ["participants", "match_lp", "rank_cache"] {
+                tx.execute(&format!("UPDATE OR IGNORE {table} SET puuid = ?2 WHERE puuid = ?1"), params![old, new])?;
+                tx.execute(&format!("DELETE FROM {table} WHERE puuid = ?1"), [old])?;
+            }
+            tx.execute("UPDATE rank_snapshots SET puuid = ?2 WHERE puuid = ?1", params![old, new])?;
+            tx.execute("UPDATE settings SET value = ?2 WHERE key = 'selected_puuid' AND value = ?1", params![old, new])?;
+            tx.execute("UPDATE puuid_alias SET new = ?2 WHERE new = ?1", params![old, new])?;
+            tx.execute("DELETE FROM puuid_alias WHERE old = ?1", [new])?;
+            tx.execute("INSERT OR REPLACE INTO puuid_alias (old, new) VALUES (?1, ?2)", params![old, new])?;
+            tx.commit()
+        })
+    }
+
     // ——— Настройки ———
 
     pub fn setting(&self, key: &str) -> AppResult<Option<String>> {
@@ -697,6 +739,46 @@ mod tests {
         assert_eq!(db.count_matches("me", &[440], 0).unwrap(), 0);
         assert_eq!(db.newest_start_ts("me", 0).unwrap(), Some(1_000_000));
         assert_eq!(db.latest_riot_id("me").unwrap(), Some(("Name0".into(), "EUW".into())));
+    }
+
+    #[test]
+    fn rebind_moves_puuid_everywhere() {
+        let db = Db::open_in_memory().unwrap();
+        db.insert_match(&fake_match("EUW1_1", 420, 1_000_000, 1500, "old", true), b"{}").unwrap();
+        db.insert_match(&fake_match("EUW1_2", 420, 2_000_000, 1500, "old", false), b"{}").unwrap();
+        db.upsert_identity("old", "Aluna", "11111").unwrap();
+        db.set_own("old", 5).unwrap();
+        db.set_setting("selected_puuid", "old").unwrap();
+        let s = Snapshot { queue: "RANKED_SOLO_5x5".into(), tier: "GOLD".into(), division: Some("III".into()), lp: 18, wins: 1, losses: 1, ts: 3_000_000 };
+        db.insert_snapshot("old", &s).unwrap();
+        db.insert_match_lp("EUW1_1", "old", 20).unwrap();
+        db.save_league("old", &[], 10).unwrap();
+        // После смены ключа игрока уже нашли поиском: под новым PUUID есть «чужая» запись.
+        db.upsert_identity("new", "Aluna", "11111").unwrap();
+        // Цепочка: самый старый PUUID уже указывал на old.
+        db.with(|c| c.execute("INSERT INTO puuid_alias (old, new) VALUES ('older', 'old')", [])).unwrap();
+
+        db.rebind_puuid("old", "new").unwrap();
+
+        assert!(db.account("old").unwrap().is_none());
+        let a = db.account("new").unwrap().unwrap();
+        assert!(a.is_own);
+        assert_eq!(a.added_at, 5);
+        assert_eq!(db.own_accounts().unwrap().len(), 1);
+        assert_eq!(db.count_matches("new", &QUEUES, 0).unwrap(), 2);
+        assert_eq!(db.count_matches("old", &QUEUES, 0).unwrap(), 0);
+        assert_eq!(db.snapshots("new", "RANKED_SOLO_5x5").unwrap().len(), 1);
+        assert!(db.has_match_lp("EUW1_1", "new").unwrap());
+        assert!(!db.has_match_lp("EUW1_1", "old").unwrap());
+        assert_eq!(db.league("new").unwrap().1, Some(10));
+        assert_eq!(db.league("old").unwrap().1, None);
+        assert_eq!(db.setting("selected_puuid").unwrap().as_deref(), Some("new"));
+        assert_eq!(db.canonical("old").unwrap(), "new");
+        assert_eq!(db.canonical("older").unwrap(), "new");
+        assert_eq!(db.canonical("new").unwrap(), "new");
+        // Повторная перепривязка безвредна.
+        db.rebind_puuid("old", "new").unwrap();
+        assert_eq!(db.count_matches("new", &QUEUES, 0).unwrap(), 2);
     }
 
     #[test]

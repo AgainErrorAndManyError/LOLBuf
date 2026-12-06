@@ -81,7 +81,8 @@ const PLAYER_KEYS = ['profile', 'matches', 'recent', 'season', 'playstyle', 'lp'
  * События бэкенда (только в Tauri):
  * - `profile-updated` — перечитать запросы игрока (синк, докачка сезона, конец игры);
  * - `live-status` — свежий ответ spectator: перечитать «Текущую игру» (из кэша бэкенда, без запроса к Riot);
- * - `game-started` — игра выбранного своего аккаунта началась: открыть вкладку «Текущая игра».
+ * - `game-started` — игра выбранного своего аккаунта началась: открыть вкладку «Текущая игра»;
+ * - `account-rebound` — PUUID игрока сменился после смены ключа: заменить его в UI и перечитать всё.
  */
 export function useBackendEvents() {
   useEffect(() => {
@@ -91,6 +92,10 @@ export function useBackendEvents() {
         queryClient.invalidateQueries({ queryKey: ['accounts'] });
       }),
       api.onLiveStatus(({ puuid }) => queryClient.invalidateQueries({ queryKey: ['live', puuid] })),
+      api.onAccountRebound(({ from, to }) => {
+        useUi.getState().rebindPuuid(from, to);
+        queryClient.invalidateQueries();
+      }),
       api.onGameStarted(({ puuid }) => {
         const ui = useUi.getState();
         if (!ui.viewingForeign && ui.selectedPuuid === puuid) ui.setTab('live');

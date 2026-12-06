@@ -125,6 +125,23 @@ impl Core {
         }
     }
 
+    /// PUUID игрока сменился (ключ другого проекта): перенести данные в базе, выбор и кэши, сообщить UI.
+    pub fn rebind(&self, old: &str, new: &str) -> AppResult<()> {
+        self.db.rebind_puuid(old, new)?;
+        {
+            let mut sel = self.selected.write().unwrap();
+            if sel.as_deref() == Some(old) {
+                *sel = Some(new.to_string());
+                self.selection_changed.notify_one();
+            }
+        }
+        self.live.lock().unwrap().remove(old);
+        self.progress.lock().unwrap().remove(old);
+        self.emitter.emit(names::ACCOUNT_REBOUND, json!({ "from": old, "to": new }));
+        self.emit_profile_updated(new);
+        Ok(())
+    }
+
     pub fn select(&self, puuid: &str) -> AppResult<()> {
         let changed = self.selected.read().unwrap().as_deref() != Some(puuid);
         if changed {
