@@ -1,0 +1,90 @@
+//! LolBuff — бэкенд на Tauri 2. Этап 2: только Riot API (без клиента LoL).
+
+pub mod commands;
+pub mod config;
+pub mod db;
+pub mod ddragon;
+pub mod dto;
+pub mod emit;
+pub mod error;
+pub mod riot;
+pub mod service;
+pub mod state;
+pub mod sync;
+
+use std::sync::Arc;
+
+use tauri::{Emitter as _, Manager};
+
+use crate::state::Core;
+
+struct TauriEmitter(tauri::AppHandle);
+
+impl emit::Emitter for TauriEmitter {
+    fn emit(&self, event: &str, payload: serde_json::Value) {
+        let _ = self.0.emit(event, payload);
+    }
+}
+
+/// Логи: info для LolBuff, предупреждения для остального. `RUST_LOG` переопределяет.
+pub fn init_logging() {
+    let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,lolbuff=info,lolbuff_lib=info,smoke=info"))
+        .format_timestamp_millis()
+        .try_init();
+}
+
+pub fn run() {
+    init_logging();
+    tauri::Builder::default()
+        // Иконки Data Dragon / CommunityDragon из локального кэша: http://dd.localhost/cdn/... и /cdragon/...
+        .register_asynchronous_uri_scheme_protocol("dd", |ctx, request, responder| {
+            let path = request.uri().path().to_string();
+            let core = ctx.app_handle().try_state::<Arc<Core>>().map(|s| s.inner().clone());
+            tauri::async_runtime::spawn(async move {
+                let (status, mime, body) = match core {
+                    Some(core) => core.ddragon.serve(&path).await,
+                    None => (503, "text/plain", Vec::new()),
+                };
+                let resp = tauri::http::Response::builder()
+                    .status(status)
+                    .header("Content-Type", mime)
+                    .header("Cache-Control", "max-age=31536000, immutable")
+                    .header("Access-Control-Allow-Origin", "*")
+                    .body(body)
+                    .unwrap_or_default();
+                responder.respond(resp);
+            });
+        })
+        .setup(|app| {
+            let emitter: Arc<dyn emit::Emitter> = Arc::new(TauriEmitter(app.handle().clone()));
+            // Ядро создаётся внутри рантайма Tauri: диспетчер лимитов и фоновые задачи живут в нём.
+            let core = tauri::async_runtime::block_on(async move { Core::init(emitter) })?;
+            app.manage(core.clone());
+            tauri::async_runtime::spawn(sync::startup(core));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_static_data,
+            commands::list_accounts,
+            commands::lookup_riot_id,
+            commands::add_account,
+            commands::get_account,
+            commands::select_account,
+            commands::get_profile,
+            commands::refresh_profile,
+            commands::get_lp_history,
+            commands::get_play_style,
+            commands::get_season_champions,
+            commands::get_recent_summary,
+            commands::get_matches,
+            commands::get_match_details,
+            commands::get_ranks,
+            commands::get_live_game,
+            commands::get_live_forms,
+            commands::get_api_status,
+            commands::reload_env,
+            commands::get_backend_status,
+        ])
+        .run(tauri::generate_context!())
+        .expect("ошибка запуска LolBuff");
+}

@@ -1,0 +1,266 @@
+//! HTTP-клиент Riot API: account-v1 и match-v5 через `europe`, summoner-v4, league-v4 и spectator-v5 через `euw1`.
+//!
+//! Каждый запрос проходит через планировщик (приоритет + лимиты), отвечает лимитеру заголовками
+//! и пишет в лог строку с порядковым номером — по логу видно, сколько запросов ушло.
+//! Ключ уходит только в заголовок `X-Riot-Token` и нигде не печатается.
+
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+use reqwest::header::HeaderMap;
+use serde::de::DeserializeOwned;
+use serde_json::json;
+
+use super::dto::*;
+use super::ratelimit::RateHeaders;
+use super::scheduler::{Priority, Scheduler};
+use crate::config::ApiKey;
+use crate::emit::{names, Emitter};
+use crate::error::{AppError, AppResult};
+
+#[derive(Clone, Copy, Debug)]
+pub enum Route {
+    /// Региональный хост: account-v1, match-v5.
+    Europe,
+    /// Платформа EUW: summoner-v4, league-v4, spectator-v5.
+    Euw1,
+}
+
+impl Route {
+    fn host(self) -> &'static str {
+        match self {
+            Route::Europe => "https://europe.api.riotgames.com",
+            Route::Euw1 => "https://euw1.api.riotgames.com",
+        }
+    }
+}
+
+const KEY_UNKNOWN: u8 = 0;
+const KEY_OK: u8 = 1;
+const KEY_EXPIRED: u8 = 2;
+
+pub struct RiotClient {
+    http: reqwest::Client,
+    sched: Arc<Scheduler>,
+    key: RwLock<ApiKey>,
+    key_state: AtomicU8,
+    requests: AtomicU64,
+    emitter: Arc<dyn Emitter>,
+}
+
+/// Кодирование сегмента пути: Riot ID может содержать пробелы, юникод и т. п.
+pub fn encode_segment(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn header(h: &HeaderMap, name: &str) -> Option<String> {
+    h.get(name).and_then(|v| v.to_str().ok()).map(str::to_string)
+}
+
+impl RiotClient {
+    pub fn new(sched: Arc<Scheduler>, key: ApiKey, emitter: Arc<dyn Emitter>) -> Self {
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(20))
+            .user_agent("LolBuff/0.1 (personal stats app)")
+            .build()
+            .expect("reqwest client");
+        RiotClient { http, sched, key: RwLock::new(key), key_state: AtomicU8::new(KEY_UNKNOWN), requests: AtomicU64::new(0), emitter }
+    }
+
+    pub fn scheduler(&self) -> &Arc<Scheduler> {
+        &self.sched
+    }
+
+    /// Сколько запросов к Riot отправлено с запуска.
+    pub fn request_count(&self) -> u64 {
+        self.requests.load(Ordering::Relaxed)
+    }
+
+    pub fn set_key(&self, key: ApiKey) {
+        *self.key.write().unwrap() = key;
+        self.key_state.store(KEY_UNKNOWN, Ordering::Relaxed);
+    }
+
+    pub fn key_expired(&self) -> bool {
+        self.key_state.load(Ordering::Relaxed) == KEY_EXPIRED
+    }
+
+    fn set_key_state(&self, ok: bool) {
+        let new = if ok { KEY_OK } else { KEY_EXPIRED };
+        let old = self.key_state.swap(new, Ordering::Relaxed);
+        if old != new && !(old == KEY_UNKNOWN && ok) {
+            self.emitter.emit(names::API_STATUS, json!({ "keyStatus": if ok { "ok" } else { "expired" } }));
+        }
+        if old != new && !ok {
+            log::warn!("Riot API ответил 401/403: ключ истёк или недействителен — обновите .env и нажмите «Перечитать»");
+        }
+    }
+
+    /// GET с учётом лимитов. `Ok(None)` — 404 (нет такого игрока / игрок не в игре).
+    pub async fn get_bytes(&self, prio: Priority, route: Route, method: &'static str, path: &str) -> AppResult<Option<Vec<u8>>> {
+        let key = self.key.read().unwrap().clone();
+        if !key.is_usable() {
+            self.set_key_state(false);
+            return Err(AppError::KeyExpired);
+        }
+        let url = format!("{}{}", route.host(), path);
+        let mut backoff = Duration::from_millis(500);
+        for _attempt in 0..5 {
+            self.sched.acquire(prio, method).await;
+            let n = self.requests.fetch_add(1, Ordering::Relaxed) + 1;
+            let t0 = std::time::Instant::now();
+            let res = self.http.get(&url).header("X-Riot-Token", key.expose()).send().await;
+            let resp = match res {
+                Ok(r) => r,
+                Err(e) => {
+                    self.sched.complete(method, None);
+                    log::warn!("riot #{n} {} {method} {path}: сеть: {}", prio.label(), e.without_url());
+                    tokio::time::sleep(backoff).await;
+                    backoff *= 2;
+                    continue;
+                }
+            };
+            let status = resp.status().as_u16();
+            let h = resp.headers();
+            let rh = RateHeaders {
+                status,
+                app_limit: header(h, "x-app-rate-limit"),
+                app_count: header(h, "x-app-rate-limit-count"),
+                method_limit: header(h, "x-method-rate-limit"),
+                method_count: header(h, "x-method-rate-limit-count"),
+                retry_after: header(h, "retry-after").and_then(|v| v.trim().parse().ok()),
+                limit_type: header(h, "x-rate-limit-type"),
+            };
+            self.sched.complete(method, Some(&rh));
+            log::info!(
+                "riot #{n} {} {method} {path} -> {status} ({} ms){}",
+                prio.label(),
+                t0.elapsed().as_millis(),
+                rh.app_count.as_deref().map(|c| format!(" [счётчик {c}]")).unwrap_or_default()
+            );
+            match status {
+                200 => {
+                    self.set_key_state(true);
+                    return Ok(Some(resp.bytes().await?.to_vec()));
+                }
+                404 => {
+                    self.set_key_state(true);
+                    return Ok(None);
+                }
+                401 | 403 => {
+                    self.set_key_state(false);
+                    return Err(AppError::KeyExpired);
+                }
+                429 => {
+                    // application/method — ждёт планировщик (Retry-After уже учтён); service — ждём сами.
+                    let wait = Duration::from_secs(rh.retry_after.unwrap_or(2).max(1));
+                    log::warn!("riot 429 ({}), повтор через {} с", rh.limit_type.as_deref().unwrap_or("service"), wait.as_secs());
+                    if !matches!(rh.limit_type.as_deref(), Some("application") | Some("method")) {
+                        tokio::time::sleep(wait).await;
+                    }
+                    continue;
+                }
+                500..=599 => {
+                    tokio::time::sleep(backoff).await;
+                    backoff *= 2;
+                    continue;
+                }
+                _ => return Err(AppError::Network(format!("Riot API ответил {status}"))),
+            }
+        }
+        Err(AppError::RateLimited)
+    }
+
+    pub async fn get_json<T: DeserializeOwned>(&self, prio: Priority, route: Route, method: &'static str, path: &str) -> AppResult<Option<T>> {
+        match self.get_bytes(prio, route, method, path).await? {
+            Some(b) => Ok(Some(serde_json::from_slice(&b)?)),
+            None => Ok(None),
+        }
+    }
+
+    // ——— Методы API ———
+
+    pub async fn account_by_riot_id(&self, prio: Priority, game_name: &str, tag_line: &str) -> AppResult<Option<RiotAccount>> {
+        let path = format!("/riot/account/v1/accounts/by-riot-id/{}/{}", encode_segment(game_name), encode_segment(tag_line));
+        self.get_json(prio, Route::Europe, "account-v1.by-riot-id", &path).await
+    }
+
+    pub async fn account_by_puuid(&self, prio: Priority, puuid: &str) -> AppResult<Option<RiotAccount>> {
+        let path = format!("/riot/account/v1/accounts/by-puuid/{}", encode_segment(puuid));
+        self.get_json(prio, Route::Europe, "account-v1.by-puuid", &path).await
+    }
+
+    pub async fn summoner_by_puuid(&self, prio: Priority, puuid: &str) -> AppResult<Option<Summoner>> {
+        let path = format!("/lol/summoner/v4/summoners/by-puuid/{}", encode_segment(puuid));
+        self.get_json(prio, Route::Euw1, "summoner-v4.by-puuid", &path).await
+    }
+
+    pub async fn league_by_puuid(&self, prio: Priority, puuid: &str) -> AppResult<Vec<LeagueEntry>> {
+        let path = format!("/lol/league/v4/entries/by-puuid/{}", encode_segment(puuid));
+        Ok(self.get_json(prio, Route::Euw1, "league-v4.by-puuid", &path).await?.unwrap_or_default())
+    }
+
+    /// Spectator-V5: `None` — игрок сейчас не в игре.
+    pub async fn active_game(&self, prio: Priority, puuid: &str) -> AppResult<Option<CurrentGame>> {
+        let path = format!("/lol/spectator/v5/active-games/by-summoner/{}", encode_segment(puuid));
+        self.get_json(prio, Route::Euw1, "spectator-v5.active-game", &path).await
+    }
+
+    /// Match-V5 ids. Время — unix секунды.
+    pub async fn match_ids(
+        &self,
+        prio: Priority,
+        puuid: &str,
+        queue: Option<i32>,
+        start: u32,
+        count: u32,
+        start_time: Option<i64>,
+        end_time: Option<i64>,
+    ) -> AppResult<Vec<String>> {
+        let mut q = format!("start={start}&count={}", count.clamp(1, 100));
+        if let Some(queue) = queue {
+            q.push_str(&format!("&queue={queue}"));
+        }
+        if let Some(t) = start_time {
+            q.push_str(&format!("&startTime={t}"));
+        }
+        if let Some(t) = end_time {
+            q.push_str(&format!("&endTime={t}"));
+        }
+        let path = format!("/lol/match/v5/matches/by-puuid/{}/ids?{q}", encode_segment(puuid));
+        Ok(self.get_json(prio, Route::Europe, "match-v5.ids", &path).await?.unwrap_or_default())
+    }
+
+    /// Match-V5 матч целиком: сырой JSON (для `raw_zstd`) и разобранная структура.
+    pub async fn match_by_id(&self, prio: Priority, match_id: &str) -> AppResult<Option<(Vec<u8>, Match)>> {
+        let path = format!("/lol/match/v5/matches/{}", encode_segment(match_id));
+        match self.get_bytes(prio, Route::Europe, "match-v5.match", &path).await? {
+            Some(raw) => {
+                let m: Match = serde_json::from_slice(&raw)?;
+                Ok(Some((raw, m)))
+            }
+            None => Ok(None),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encodes_riot_ids() {
+        assert_eq!(encode_segment("Aluna"), "Aluna");
+        assert_eq!(encode_segment("Soft Grass"), "Soft%20Grass");
+        assert_eq!(encode_segment("Мир#1"), "%D0%9C%D0%B8%D1%80%231");
+    }
+}

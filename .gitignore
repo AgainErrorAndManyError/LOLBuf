@@ -1,0 +1,43 @@
+# Зависимости и сборка
+node_modules/
+dist/
+dist-ssr/
+*.tsbuildinfo
+*.local
+src-tauri/target/
+src-tauri/gen/schemas/
+coverage/
+
+# Секреты — ключ Riot API живёт только в .env
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Локальные данные приложения (обычно в %APPDATA%\LolBuff, но на всякий случай)
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.log
+logs/
+
+# Артефакты скилов дизайна
+.taste-skill/
+.impeccable/
+graphify-out/
+
+# IDE и ОС
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Локальные настройки инструментов разработки — не в репозитории
+.claude/
+CLAUDE.md

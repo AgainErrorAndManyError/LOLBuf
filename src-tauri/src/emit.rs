@@ -1,0 +1,34 @@
+//! События для UI. В приложении — `AppHandle::emit`, в smoke-тесте — запись в лог.
+
+use serde_json::Value;
+
+pub trait Emitter: Send + Sync + 'static {
+    fn emit(&self, event: &str, payload: Value);
+}
+
+/// Для smoke-теста и юнит-тестов: события только в лог (уровень debug).
+pub struct LogEmitter;
+
+impl Emitter for LogEmitter {
+    fn emit(&self, event: &str, payload: Value) {
+        log::debug!("событие {event}: {payload}");
+    }
+}
+
+/// Имена событий — те же строки слушает src/lib/api.ts.
+pub mod names {
+    /// `{ keyStatus: 'ok' | 'expired' }` — 401/403 от Riot или ключ снова рабочий.
+    pub const API_STATUS: &str = "api-status";
+    /// `{ puuid }` — данные профиля в базе изменились, UI перечитывает запросы этого игрока.
+    pub const PROFILE_UPDATED: &str = "profile-updated";
+    /// `{ puuid, phase, done, total, running }` — прогресс синхронизации.
+    pub const SYNC_PROGRESS: &str = "sync-progress";
+    /// Состояние лимитов (см. `RateStatus`).
+    pub const RATE_STATUS: &str = "rate-status";
+    /// `{ puuid, gameId }` — опрос spectator увидел начало игры своего аккаунта.
+    pub const GAME_STARTED: &str = "game-started";
+    /// `{ puuid, gameId }` — игра пропала из spectator.
+    pub const GAME_ENDED: &str = "game-ended";
+    /// `{ puuid, inGame }` — свежий результат spectator по игроку.
+    pub const LIVE_STATUS: &str = "live-status";
+}

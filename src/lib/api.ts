@@ -1,0 +1,307 @@
+// Слой доступа к данным. Внутри Tauri каждая функция — `invoke('<команда>', {...})` (src-tauri/src/commands.rs),
+// подписки — `listen('<событие>', ...)`. В обычном браузере (превью макета) — моки из src/mocks.
+// Сигнатуры и DTO одинаковые, поэтому компоненты не знают, откуда данные.
+import { invoke, isTauri } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import * as db from '../mocks/db';
+import { buildLiveGame, liveFormsState, onLiveForm as mockOnLiveForm, restartLiveForms } from '../mocks/live';
+import { CHAMPIONS, DDRAGON_VERSION, ITEMS, KEYSTONES, RUNE_STYLES, RUNES, SHARDS, SPELLS } from '../mocks/static';
+import type {
+  AccountDto,
+  ApiStatusDto,
+  BackendStatusDto,
+  ChampionQueueGroup,
+  ChampionSeasonStatDto,
+  LiveFormEvent,
+  LiveFormsStateDto,
+  LiveGameDto,
+  LpPointDto,
+  MatchDetailsDto,
+  MatchPageDto,
+  PlayStyleDto,
+  ProfileDto,
+  QueueFilter,
+  RankDto,
+  RankedQueue,
+  RateStatusDto,
+  RecentSummaryDto,
+  StaticDataDto,
+  SyncProgressDto,
+} from './types';
+
+/** Ошибка команды бэкенда. code совпадает с тем, что отдаёт Rust (src-tauri/src/error.rs). */
+export class ApiError extends Error {
+  code: 'KEY_EXPIRED' | 'NOT_FOUND' | 'RATE_LIMITED' | 'NETWORK' | 'INTERNAL';
+  constructor(code: ApiError['code'], message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+/** Приложение запущено в Tauri (иначе — превью в браузере на моках). */
+export const IN_TAURI = isTauri();
+
+async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  try {
+    return await invoke<T>(cmd, args);
+  } catch (e) {
+    if (e && typeof e === 'object' && 'code' in e) {
+      const err = e as { code: ApiError['code']; message?: string };
+      throw new ApiError(err.code, err.message ?? err.code);
+    }
+    throw new ApiError('INTERNAL', String(e));
+  }
+}
+
+/** Подписка на событие бэкенда; в браузере — пустая. Возвращает функцию отписки. */
+function subscribe<T>(event: string, cb: (payload: T) => void): () => void {
+  if (!IN_TAURI) return () => {};
+  let off: (() => void) | null = null;
+  let dead = false;
+  listen<T>(event, (e) => cb(e.payload)).then((u) => {
+    if (dead) u();
+    else off = u;
+  });
+  return () => {
+    dead = true;
+    off?.();
+  };
+}
+
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Локальный кэш (SQLite) отвечает быстро, сетевые запросы — медленнее. */
+const local = () => wait(60 + Math.random() * 90);
+const network = () => wait(500 + Math.random() * 500);
+
+function seedOrThrow(puuid: string) {
+  const seed = db.seedOf(puuid);
+  if (!seed) throw new ApiError('NOT_FOUND', 'Игрок не найден');
+  return seed;
+}
+
+function guardKey() {
+  if (db.flags.keyExpired) throw new ApiError('KEY_EXPIRED', 'Ключ Riot API истёк');
+}
+
+// ——— Справочник Data Dragon ———
+
+export async function getStaticData(): Promise<StaticDataDto> {
+  if (IN_TAURI) return call('get_static_data');
+  const map = <T, R>(o: Record<number, T>, f: (v: T) => R) =>
+    Object.fromEntries(Object.entries(o).map(([k, v]) => [k, f(v)])) as Record<number, R>;
+  return {
+    version: DDRAGON_VERSION,
+    champions: map(CHAMPIONS, ([id, name, tags]) => ({ id, name, tags })),
+    items: ITEMS,
+    spells: map(SPELLS, ([id, name]) => ({ id, name })),
+    runeStyles: map(RUNE_STYLES, ([name, icon]) => ({ name, icon })),
+    keystones: map(KEYSTONES, ([name, icon, style]) => ({ name, icon, style })),
+    runes: map(RUNES, ([name, icon, style, row]) => ({ name, icon, style, row })),
+    shards: map(SHARDS, ([name, icon]) => ({ name, icon })),
+  };
+}
+
+// ——— Аккаунты ———
+
+export async function listAccounts(): Promise<AccountDto[]> {
+  if (IN_TAURI) return call('list_accounts');
+  await local();
+  return db.ownAccounts();
+}
+
+/** Поиск по Riot ID: account-v1 → summoner-v4. */
+export async function lookupRiotId(gameName: string, tagLine: string): Promise<AccountDto | null> {
+  if (IN_TAURI) return call('lookup_riot_id', { gameName: gameName.trim(), tagLine: tagLine.trim() });
+  await network();
+  guardKey();
+  return db.lookup(gameName.trim(), tagLine.trim());
+}
+
+export async function addAccount(puuid: string): Promise<AccountDto> {
+  if (IN_TAURI) return call('add_account', { puuid });
+  await local();
+  return db.addOwn(puuid);
+}
+
+export async function getAccount(puuid: string): Promise<AccountDto> {
+  if (IN_TAURI) return call('get_account', { puuid });
+  await local();
+  return db.accountOf(seedOrThrow(puuid));
+}
+
+// ——— Профиль ———
+
+export async function getProfile(puuid: string): Promise<ProfileDto> {
+  if (IN_TAURI) return call('get_profile', { puuid });
+  await local();
+  return db.profileOf(seedOrThrow(puuid));
+}
+
+/** Кнопка «Обновить»: докачать новые матчи и ранги. */
+export async function refreshProfile(puuid: string): Promise<AccountDto> {
+  if (IN_TAURI) return call('refresh_profile', { puuid });
+  await wait(1100 + Math.random() * 600);
+  guardKey();
+  db.touch(puuid);
+  return db.accountOf(seedOrThrow(puuid));
+}
+
+export async function getLpHistory(puuid: string, queue: RankedQueue): Promise<LpPointDto[]> {
+  if (IN_TAURI) return call('get_lp_history', { puuid, queue });
+  await local();
+  return db.lpPoints(seedOrThrow(puuid), queue);
+}
+
+export async function getPlayStyle(puuid: string): Promise<PlayStyleDto> {
+  if (IN_TAURI) return call('get_play_style', { puuid });
+  await local();
+  return db.playStyle(seedOrThrow(puuid));
+}
+
+export async function getSeasonChampions(puuid: string, group: ChampionQueueGroup): Promise<ChampionSeasonStatDto[]> {
+  if (IN_TAURI) return call('get_season_champions', { puuid, group });
+  await local();
+  return db.seasonChampions(seedOrThrow(puuid), group);
+}
+
+// ——— Матчи ———
+
+export async function getRecentSummary(puuid: string, filter: QueueFilter): Promise<RecentSummaryDto> {
+  if (IN_TAURI) return call('get_recent_summary', { puuid, filter });
+  await local();
+  return db.recentSummary(seedOrThrow(puuid), filter);
+}
+
+/** Лента по 20 игр. Первая страница — из локальной базы, следующие могут потребовать запросов к Riot. */
+export async function getMatches(puuid: string, filter: QueueFilter, offset = 0, count = 20): Promise<MatchPageDto> {
+  if (IN_TAURI) return call('get_matches', { puuid, filter, offset, count });
+  await (offset ? wait(400 + Math.random() * 400) : local());
+  const all = db.matchesOf(seedOrThrow(puuid), filter);
+  const end = Math.min(all.length, offset + count);
+  return { items: all.slice(offset, end), total: all.length, totalKnown: true, nextOffset: end < all.length ? end : null };
+}
+
+export async function getMatchDetails(matchId: string): Promise<MatchDetailsDto> {
+  if (IN_TAURI) return call('get_match_details', { matchId });
+  // Полный матч (10 игроков) в локальной базе есть не всегда — часто тянется из Riot API.
+  await wait(350 + Math.random() * 350);
+  const m = db.findMatch(matchId);
+  if (!m) throw new ApiError('NOT_FOUND', 'Матч не найден');
+  return m;
+}
+
+/** Ранги игроков раскрытого матча: rank_cache (TTL 1 ч), недостающие — league-v4. */
+export async function getRanks(puuids: string[]): Promise<Record<string, RankDto | null>> {
+  if (IN_TAURI) return call('get_ranks', { puuids });
+  await wait(250 + Math.random() * 350);
+  return Object.fromEntries(puuids.map((p) => [p, db.rankOf(p)]));
+}
+
+// ——— Текущая игра ———
+
+export async function getLiveGame(puuid: string): Promise<LiveGameDto | null> {
+  if (IN_TAURI) return call('get_live_game', { puuid });
+  // Spectator-V5 — запрос в сеть.
+  await wait(300 + Math.random() * 300);
+  const seed = seedOrThrow(puuid);
+  return db.isLive(seed) ? buildLiveGame(seed) : null;
+}
+
+export async function getLiveForms(game: LiveGameDto): Promise<LiveFormsStateDto> {
+  if (IN_TAURI) return call('get_live_forms', { game });
+  await local();
+  return liveFormsState(game, db.recentGames(seedOrThrow(game.subjectPuuid)));
+}
+
+/** Событие `live-form`. Возвращает функцию отписки. */
+export function onLiveForm(cb: (e: LiveFormEvent) => void): () => void {
+  if (IN_TAURI) return subscribe('live-form', cb);
+  return mockOnLiveForm(cb);
+}
+
+// ——— Ключ API ———
+
+const statusListeners = new Set<(s: ApiStatusDto) => void>();
+
+export async function getApiStatus(): Promise<ApiStatusDto> {
+  if (IN_TAURI) return call('get_api_status');
+  return { keyStatus: db.flags.keyExpired ? 'expired' : 'ok' };
+}
+
+/** Событие `api-status`: бэкенд получил 401/403 или ключ снова рабочий. */
+export function onApiStatus(cb: (s: ApiStatusDto) => void): () => void {
+  if (IN_TAURI) return subscribe('api-status', cb);
+  statusListeners.add(cb);
+  return () => statusListeners.delete(cb);
+}
+
+function emitStatus() {
+  const s: ApiStatusDto = { keyStatus: db.flags.keyExpired ? 'expired' : 'ok' };
+  for (const cb of statusListeners) cb(s);
+}
+
+/** «Перечитать»: бэкенд заново читает .env рядом с exe и проверяет ключ. */
+export async function reloadEnv(): Promise<ApiStatusDto> {
+  if (IN_TAURI) return call('reload_env');
+  await wait(700);
+  db.flags.keyExpired = false;
+  emitStatus();
+  return { keyStatus: 'ok' };
+}
+
+// ——— Только в Tauri: выбор аккаунта, события синхронизации ———
+
+/** Выбранный свой аккаунт — бэкенд запоминает его (settings) и опрашивает по нему spectator. */
+export async function selectAccount(puuid: string): Promise<void> {
+  if (IN_TAURI) await call('select_account', { puuid });
+}
+
+/** Лимиты, очередь запросов и прогресс докачки (настройки → «Состояние»). null — превью в браузере. */
+export async function getBackendStatus(): Promise<BackendStatusDto | null> {
+  return IN_TAURI ? call('get_backend_status') : null;
+}
+
+/** Событие `profile-updated`: данные игрока в базе изменились (синк, докачка сезона, конец игры). */
+export function onProfileUpdated(cb: (e: { puuid: string }) => void): () => void {
+  return subscribe('profile-updated', cb);
+}
+
+/** Событие `sync-progress`. */
+export function onSyncProgress(cb: (e: SyncProgressDto) => void): () => void {
+  return subscribe('sync-progress', cb);
+}
+
+/** Событие `rate-status`: занятость окон лимита и очередь запросов. */
+export function onRateStatus(cb: (e: RateStatusDto) => void): () => void {
+  return subscribe('rate-status', cb);
+}
+
+/** Опрос spectator увидел начало игры своего аккаунта. */
+export function onGameStarted(cb: (e: { puuid: string; gameId: string }) => void): () => void {
+  return subscribe('game-started', cb);
+}
+
+/** Игра своего аккаунта пропала из spectator. */
+export function onGameEnded(cb: (e: { puuid: string; gameId: string }) => void): () => void {
+  return subscribe('game-ended', cb);
+}
+
+/** Свежий ответ spectator по игроку. */
+export function onLiveStatus(cb: (e: { puuid: string; inGame: boolean }) => void): () => void {
+  return subscribe('live-status', cb);
+}
+
+// ——— Только для макета ———
+
+export const mock = {
+  setKeyExpired(v: boolean) {
+    db.flags.keyExpired = v;
+    emitStatus();
+  },
+  setLive(puuid: string, on: boolean) {
+    db.setLive(puuid, on);
+  },
+  restartLiveForms(game: LiveGameDto) {
+    restartLiveForms(game, db.recentGames(seedOrThrow(game.subjectPuuid)));
+  },
+};

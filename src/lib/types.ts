@@ -1,0 +1,300 @@
+// DTO — форма данных, которую на этапе 2 будут отдавать команды Tauri (commands.rs).
+// UI работает только с этими типами, поэтому замена моков на invoke() не трогает компоненты.
+
+export type PlatformId = 'EUW1';
+export type Position = 'TOP' | 'JUNGLE' | 'MIDDLE' | 'BOTTOM' | 'UTILITY';
+export type TeamId = 100 | 200;
+
+/** 420 — Соло/Дуо, 440 — Флекс, 400 — Выбор вслепую/драфт, 490 — Быстрая игра, 480 — Swiftplay */
+export type QueueId = 420 | 440 | 400 | 490 | 480;
+export type QueueFilter = 'all' | 'solo' | 'flex' | 'normal';
+export type RankedQueue = 'RANKED_SOLO_5x5' | 'RANKED_FLEX_SR';
+/** Группа очередей для «Чемпионов сезона». */
+export type ChampionQueueGroup = 'ranked' | 'solo' | 'flex' | 'normal';
+
+export type Tier =
+  | 'IRON'
+  | 'BRONZE'
+  | 'SILVER'
+  | 'GOLD'
+  | 'PLATINUM'
+  | 'EMERALD'
+  | 'DIAMOND'
+  | 'MASTER'
+  | 'GRANDMASTER'
+  | 'CHALLENGER';
+export type Division = 'I' | 'II' | 'III' | 'IV';
+
+export type ChampionClass = 'Marksman' | 'Assassin' | 'Mage' | 'Tank' | 'Fighter' | 'Support';
+
+export interface AccountDto {
+  puuid: string;
+  gameName: string;
+  tagLine: string;
+  platform: PlatformId;
+  profileIconId: number;
+  summonerLevel: number;
+  isOwn: boolean;
+  /** Когда данные профиля последний раз синхронизировались с Riot API, unix ms. */
+  updatedAt: number;
+}
+
+export interface RankDto {
+  tier: Tier;
+  /** null для Мастера и выше. */
+  division: Division | null;
+  lp: number;
+}
+
+export interface LeagueEntryDto extends RankDto {
+  queue: RankedQueue;
+  wins: number;
+  losses: number;
+}
+
+export interface PeakRankDto extends RankDto {
+  reachedAt: number;
+}
+
+export interface ProfileDto {
+  account: AccountDto;
+  season: string;
+  solo: LeagueEntryDto | null;
+  flex: LeagueEntryDto | null;
+  /** Пик сезона ведём сами по снимкам LP — есть только у своих аккаунтов. */
+  peakSolo: PeakRankDto | null;
+  peakFlex: PeakRankDto | null;
+}
+
+export interface LpPointDto extends RankDto {
+  ts: number;
+}
+
+export interface PlayStyleDto {
+  /** Число ранкед-игр сезона по ролям. */
+  roles: Record<Position, number>;
+  classes: { tag: ChampionClass; games: number }[];
+}
+
+export interface ChampionSeasonStatDto {
+  championId: number;
+  games: number;
+  wins: number;
+  avgKills: number;
+  avgDeaths: number;
+  avgAssists: number;
+  avgCs: number;
+  csPerMin: number;
+}
+
+/**
+ * Полная страница рун. В Match-V5 это perks.styles[].selections + perks.statPerks,
+ * в Spectator-V5 — perks.perkIds (9 id: 6 рун и 3 осколка), perkStyle и perkSubStyle.
+ */
+export interface RunePageDto {
+  primaryStyle: number;
+  subStyle: number;
+  /** Ключевая и по одной руне из рядов 1–3 основной ветки. */
+  primary: [number, number, number, number];
+  /** Две руны дополнительной ветки из разных рядов. */
+  secondary: [number, number];
+  /** Осколки: атака, гибкий, защита. */
+  shards: [number, number, number];
+}
+
+export interface ParticipantBaseDto {
+  puuid: string;
+  riotIdGameName: string;
+  riotIdTagline: string;
+  championId: number;
+  teamId: TeamId;
+  position: Position;
+}
+
+export interface ParticipantStatsDto extends ParticipantBaseDto {
+  champLevel: number;
+  spells: [number, number];
+  keystone: number;
+  primaryStyle: number;
+  subStyle: number;
+  runes: RunePageDto;
+  kills: number;
+  deaths: number;
+  assists: number;
+  cs: number;
+  gold: number;
+  damageDealt: number;
+  damageTaken: number;
+  /** 6 слотов, 0 — пустой слот. */
+  items: [number, number, number, number, number, number];
+  trinket: number;
+  /**
+   * Слот задания роли (`roleBoundItem` в Match-V5, с сезона 2026). У стрелка после задания туда уходят ботинки;
+   * у остальных ролей показывать нечего. 0 — пусто.
+   */
+  roleBoundItem: number;
+  win: boolean;
+}
+
+export interface MatchSummaryDto {
+  matchId: string;
+  queueId: QueueId;
+  startTs: number;
+  durationSec: number;
+  /** Статистика владельца профиля в этом матче. */
+  me: ParticipantStatsDto;
+  killParticipation: number;
+  /** ±LP по снимкам до и после игры. null — снимков нет (старая игра, чужой аккаунт, обычная игра). */
+  lpDelta: number | null;
+  /** 10 пиков: сначала команда 100, затем 200, внутри — по ролям. */
+  picks: ParticipantBaseDto[];
+}
+
+/** Страница ленты матчей: из локальной базы, недостающее бэкенд докачивает из Match-V5. */
+export interface MatchPageDto {
+  items: MatchSummaryDto[];
+  /** Всего игр в этой очереди за сезон (точно — только если totalKnown). */
+  total: number;
+  /**
+   * false — сезон ещё докачивается, и сколько игр всего, неизвестно: UI пишет «Показано N» без «из total».
+   * Добавлено на этапе 2: у чужих профилей и до конца фоновой докачки точного числа нет.
+   */
+  totalKnown: boolean;
+  /** Смещение следующей страницы; null — дальше игр нет. */
+  nextOffset: number | null;
+}
+
+export interface TeamSummaryDto {
+  teamId: TeamId;
+  win: boolean;
+  kills: number;
+  gold: number;
+  towers: number;
+  dragons: number;
+  barons: number;
+  heralds: number;
+  grubs: number;
+  inhibitors: number;
+  bans: number[];
+}
+
+export interface MatchDetailsDto {
+  matchId: string;
+  queueId: QueueId;
+  startTs: number;
+  durationSec: number;
+  teams: [TeamSummaryDto, TeamSummaryDto];
+  participants: ParticipantStatsDto[];
+}
+
+export interface RecentSummaryDto {
+  games: number;
+  wins: number;
+  losses: number;
+  avgKills: number;
+  avgDeaths: number;
+  avgAssists: number;
+  killParticipation: number;
+  /**
+   * Сумма ±LP за последние `lpGames` игр подряд, где LP известен (ранговые после добавления аккаунта).
+   * Только при фильтре Соло/Дуо или Флекс; иначе и когда таких игр нет — null.
+   */
+  lpNet: number | null;
+  lpGames: number;
+  topChampions: { championId: number; games: number; wins: number; kills: number; deaths: number; assists: number }[];
+  roles: Record<Position, number>;
+}
+
+export interface LiveParticipantDto {
+  puuid: string;
+  riotIdGameName: string;
+  riotIdTagline: string;
+  championId: number;
+  teamId: TeamId;
+  /** Союзники — из выбора чемпионов LCU, враги — по Каре и таблице ролей. null — определить не удалось. */
+  position: Position | null;
+  spells: [number, number];
+  keystone: number;
+  primaryStyle: number;
+  subStyle: number;
+  runes: RunePageDto;
+  rank: LeagueEntryDto | null;
+  /** Уровень аккаунта. В Spectator-V5 его нет — берётся из Summoner-V4 by-puuid (кэш). null — неизвестен (этап 2). */
+  summonerLevel: number | null;
+}
+
+export interface LiveGameDto {
+  gameId: string;
+  queueId: QueueId;
+  startTs: number;
+  /** Чей это профиль — относительно него считаются «союзники» и порядок загрузки. */
+  subjectPuuid: string;
+  participants: LiveParticipantDto[];
+  bans: { teamId: TeamId; championId: number }[];
+}
+
+export interface RecentGameDto {
+  matchId: string;
+  championId: number;
+  win: boolean;
+}
+
+/** Событие `live-form`: бэкенд догрузил последние 20 игр одного игрока. */
+export interface LiveFormEvent {
+  gameId: string;
+  puuid: string;
+  games: RecentGameDto[];
+  fromCache: boolean;
+}
+
+export interface LiveFormsStateDto {
+  gameId: string;
+  /** Порядок загрузки, который выбрал бэкенд. */
+  order: string[];
+  loaded: Record<string, RecentGameDto[]>;
+}
+
+export type KeyStatus = 'ok' | 'expired';
+
+export interface ApiStatusDto {
+  keyStatus: KeyStatus;
+}
+
+export interface StaticDataDto {
+  version: string;
+  champions: Record<number, { id: string; name: string; tags: string[] }>;
+  items: Record<number, string>;
+  spells: Record<number, { id: string; name: string }>;
+  runeStyles: Record<number, { name: string; icon: string }>;
+  keystones: Record<number, { name: string; icon: string; style: number }>;
+  /** Малые руны (ряды 1–3 веток). */
+  runes: Record<number, { name: string; icon: string; style: number; row: number }>;
+  /** Осколки характеристик; icon — полный URL. */
+  shards: Record<number, { name: string; icon: string }>;
+}
+
+/** Событие `sync-progress` и часть состояния бэкенда. */
+export interface SyncProgressDto {
+  puuid: string;
+  phase: 'profile' | 'season';
+  done: number;
+  total: number;
+  running: boolean;
+}
+
+/** Событие `rate-status`: окна лимита Riot API и очередь запросов по приоритетам P0–P3. */
+export interface RateStatusDto {
+  windows: { windowSecs: number; limit: number; used: number }[];
+  queued: [number, number, number, number];
+  sent: [number, number, number, number];
+  total: number;
+  blockedSecs: number;
+}
+
+export interface BackendStatusDto {
+  rate: RateStatusDto;
+  progress: SyncProgressDto[];
+  backfillEnabled: boolean;
+  backfillLimit: number | null;
+  dataDir: string;
+}

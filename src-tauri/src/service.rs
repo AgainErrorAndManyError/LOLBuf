@@ -1,0 +1,434 @@
+//! Логика команд UI (повторяет функции src/lib/api.ts). commands.rs только оборачивает их для Tauri,
+//! smoke-тест вызывает напрямую.
+//!
+//! Политика обновления:
+//! - чтение профиля, ленты, сводок — из SQLite, 0 запросов;
+//! - профиль, который ни разу не синхронизировался, — полная синхронизация сразу (P0);
+//! - чужой профиль старше 15 минут — синхронизация в фоне при открытии, UI получает `profile-updated`;
+//! - свои аккаунты — при запуске (старше 30 минут), по кнопке и после игры.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+
+use serde::Serialize;
+use tokio::task::JoinSet;
+
+use crate::db::{filter_queues, group_queues, now_ms, StatRow};
+use crate::dto::*;
+use crate::emit::names;
+use crate::error::{AppError, AppResult};
+use crate::riot::dto::CurrentGame;
+use crate::riot::scheduler::RateStatus;
+use crate::riot::Priority;
+use crate::state::Core;
+use crate::sync::events::{apply_live, match_id_of, LIVE_FRESH};
+use crate::sync::{lp, profile};
+
+/// Ранги других игроков (раскрытый матч) живут в кэше час.
+const RANK_TTL_MS: i64 = 3_600_000;
+
+fn round1(x: f64) -> f64 {
+    (x * 10.0).round() / 10.0
+}
+
+fn empty_roles() -> BTreeMap<String, i64> {
+    POSITIONS.iter().map(|p| (p.to_string(), 0)).collect()
+}
+
+// ——— Аккаунты ———
+
+pub async fn list_accounts(core: &Arc<Core>) -> AppResult<Vec<AccountDto>> {
+    Ok(core.db.own_accounts()?.iter().map(|a| a.to_dto()).collect())
+}
+
+pub async fn lookup_riot_id(core: &Arc<Core>, game_name: &str, tag_line: &str) -> AppResult<Option<AccountDto>> {
+    let (g, t) = (game_name.trim(), tag_line.trim());
+    if g.is_empty() || t.is_empty() {
+        return Ok(None);
+    }
+    Ok(profile::lookup(core, g, t).await?.map(|a| a.to_dto()))
+}
+
+pub async fn add_account(core: &Arc<Core>, puuid: &str) -> AppResult<AccountDto> {
+    profile::ensure_account(core, puuid, Priority::Interactive).await?;
+    core.db.set_own(puuid, now_ms())?;
+    // ±LP для нового своего аккаунта считаем со следующей игры: снимок «сейчас» сделает синхронизация.
+    let c = core.clone();
+    let p = puuid.to_string();
+    tokio::spawn(async move {
+        if let Err(e) = profile::sync_profile(&c, &p, Priority::Interactive, None).await {
+            log::warn!("синхронизация добавленного аккаунта: {e}");
+        }
+        c.backfill_wakeup.notify_one();
+    });
+    Ok(core.db.account(puuid)?.ok_or(AppError::NotFound)?.to_dto())
+}
+
+pub async fn get_account(core: &Arc<Core>, puuid: &str) -> AppResult<AccountDto> {
+    Ok(profile::ensure_account(core, puuid, Priority::Interactive).await?.to_dto())
+}
+
+/// Профиль ни разу не синхронизирован — синхронизировать сейчас (остальные вызовы подождут его же).
+async fn ensure_synced(core: &Arc<Core>, puuid: &str) -> AppResult<()> {
+    let acc = profile::ensure_account(core, puuid, Priority::Interactive).await?;
+    if acc.updated_at == 0 {
+        profile::sync_profile(core, puuid, Priority::Interactive, Some(1)).await?;
+    }
+    Ok(())
+}
+
+// ——— Профиль ———
+
+pub async fn get_profile(core: &Arc<Core>, puuid: &str) -> AppResult<ProfileDto> {
+    let acc = profile::ensure_account(core, puuid, Priority::Interactive).await?;
+    let now = now_ms();
+    if acc.updated_at == 0 {
+        profile::sync_profile(core, puuid, Priority::Interactive, Some(1)).await?;
+    } else if !acc.is_own && now - acc.updated_at > profile::FOREIGN_STALE_MS {
+        // Чужой профиль устарел: показываем кэш сразу, обновляем в фоне.
+        let (c, p, threshold) = (core.clone(), puuid.to_string(), now - profile::FOREIGN_STALE_MS);
+        tokio::spawn(async move {
+            if let Err(e) = profile::sync_profile(&c, &p, Priority::Interactive, Some(threshold)).await {
+                log::warn!("фоновое обновление профиля: {e}");
+            }
+        });
+    }
+    profile_from_db(core, puuid)
+}
+
+pub fn profile_from_db(core: &Arc<Core>, puuid: &str) -> AppResult<ProfileDto> {
+    let acc = core.db.account(puuid)?.ok_or(AppError::NotFound)?;
+    let (entries, _) = core.db.league(puuid)?;
+    let solo = entries.iter().find(|e| e.queue == "RANKED_SOLO_5x5").cloned();
+    let flex = entries.iter().find(|e| e.queue == "RANKED_FLEX_SR").cloned();
+    let now = now_ms();
+    let (peak_solo, peak_flex) = if acc.is_own {
+        (
+            solo.as_ref().map(|s| lp::peak(&core.db, puuid, "RANKED_SOLO_5x5", Some(s), now)).transpose()?.flatten(),
+            flex.as_ref().map(|f| lp::peak(&core.db, puuid, "RANKED_FLEX_SR", Some(f), now)).transpose()?.flatten(),
+        )
+    } else {
+        (None, None)
+    };
+    Ok(ProfileDto { account: acc.to_dto(), season: core.cfg().season_name, solo, flex, peak_solo, peak_flex })
+}
+
+pub async fn refresh_profile(core: &Arc<Core>, puuid: &str) -> AppResult<AccountDto> {
+    profile::sync_profile(core, puuid, Priority::Interactive, None).await?;
+    Ok(core.db.account(puuid)?.ok_or(AppError::NotFound)?.to_dto())
+}
+
+pub async fn get_lp_history(core: &Arc<Core>, puuid: &str, queue: &str) -> AppResult<Vec<LpPointDto>> {
+    let own = core.db.account(puuid)?.is_some_and(|a| a.is_own);
+    if !own {
+        return Ok(Vec::new());
+    }
+    lp::history(&core.db, puuid, queue)
+}
+
+pub async fn get_play_style(core: &Arc<Core>, puuid: &str) -> AppResult<PlayStyleDto> {
+    ensure_synced(core, puuid).await?;
+    let rows = core.db.stat_rows(puuid, &[420, 440], core.season_start_ms(), None)?;
+    let mut roles = empty_roles();
+    let mut classes: HashMap<String, i64> = HashMap::new();
+    let data = core.ddragon.loaded();
+    const CLASSES: [&str; 6] = ["Marksman", "Assassin", "Mage", "Tank", "Fighter", "Support"];
+    for r in &rows {
+        *roles.entry(r.position.clone()).or_default() += 1;
+        if let Some(tag) = data.as_ref().and_then(|d| d.champions.get(&(r.champ as i64))).and_then(|c| c.tags.first()) {
+            if CLASSES.contains(&tag.as_str()) {
+                *classes.entry(tag.clone()).or_default() += 1;
+            }
+        }
+    }
+    let mut classes: Vec<ClassCount> = classes.into_iter().map(|(tag, games)| ClassCount { tag, games }).collect();
+    classes.sort_by_key(|c| std::cmp::Reverse(c.games));
+    Ok(PlayStyleDto { roles, classes })
+}
+
+pub async fn get_season_champions(core: &Arc<Core>, puuid: &str, group: &str) -> AppResult<Vec<ChampionSeasonStatDto>> {
+    ensure_synced(core, puuid).await?;
+    let rows = core.db.stat_rows(puuid, group_queues(group), core.season_start_ms(), None)?;
+    let mut by: HashMap<i32, Vec<&StatRow>> = HashMap::new();
+    for r in &rows {
+        by.entry(r.champ).or_default().push(r);
+    }
+    let mut out: Vec<ChampionSeasonStatDto> = by
+        .into_iter()
+        .map(|(champ, rs)| {
+            let n = rs.len() as f64;
+            let sum = |f: fn(&StatRow) -> i64| rs.iter().map(|r| f(r)).sum::<i64>() as f64;
+            let minutes = sum(|r| r.duration) / 60.0;
+            ChampionSeasonStatDto {
+                champion_id: champ,
+                games: rs.len() as i64,
+                wins: rs.iter().filter(|r| r.win).count() as i64,
+                avg_kills: round1(sum(|r| r.k) / n),
+                avg_deaths: round1(sum(|r| r.d) / n),
+                avg_assists: round1(sum(|r| r.a) / n),
+                avg_cs: (sum(|r| r.cs) / n).round(),
+                cs_per_min: if minutes > 0.0 { round1(sum(|r| r.cs) / minutes) } else { 0.0 },
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| b.games.cmp(&a.games).then(b.wins.cmp(&a.wins)));
+    Ok(out)
+}
+
+// ——— Матчи ———
+
+pub async fn get_recent_summary(core: &Arc<Core>, puuid: &str, filter: &str) -> AppResult<RecentSummaryDto> {
+    ensure_synced(core, puuid).await?;
+    let rows = core.db.stat_rows(puuid, filter_queues(filter), core.season_start_ms(), Some(20))?;
+    let n = rows.len() as i64;
+    let d = n.max(1) as f64;
+    let wins = rows.iter().filter(|r| r.win).count() as i64;
+    // Итог LP — только для одной ранговой очереди и только по сплошной серии последних игр с известным LP.
+    let (mut lp_net, mut lp_games) = (0, 0);
+    if filter == "solo" || filter == "flex" {
+        for r in &rows {
+            let Some(l) = r.lp else { break };
+            lp_net += l;
+            lp_games += 1;
+        }
+    }
+    let mut roles = empty_roles();
+    let mut champs: HashMap<i32, TopChampionDto> = HashMap::new();
+    let mut kp = 0.0;
+    for r in &rows {
+        *roles.entry(r.position.clone()).or_default() += 1;
+        if r.team_kills > 0 {
+            kp += ((r.k + r.a) as f64 / r.team_kills as f64).min(1.0);
+        }
+        let c = champs.entry(r.champ).or_insert(TopChampionDto { champion_id: r.champ, games: 0, wins: 0, kills: 0, deaths: 0, assists: 0 });
+        c.games += 1;
+        c.wins += r.win as i64;
+        c.kills += r.k;
+        c.deaths += r.d;
+        c.assists += r.a;
+    }
+    let mut top: Vec<TopChampionDto> = champs.into_values().collect();
+    top.sort_by(|a, b| b.games.cmp(&a.games).then(b.wins.cmp(&a.wins)));
+    top.truncate(3);
+    Ok(RecentSummaryDto {
+        games: n,
+        wins,
+        losses: n - wins,
+        avg_kills: rows.iter().map(|r| r.k).sum::<i64>() as f64 / d,
+        avg_deaths: rows.iter().map(|r| r.d).sum::<i64>() as f64 / d,
+        avg_assists: rows.iter().map(|r| r.a).sum::<i64>() as f64 / d,
+        kill_participation: kp / d,
+        lp_net: (lp_games > 0).then_some(lp_net),
+        lp_games,
+        top_champions: top,
+        roles,
+    })
+}
+
+pub async fn get_matches(core: &Arc<Core>, puuid: &str, filter: &str, offset: i64, count: i64) -> AppResult<MatchPageDto> {
+    ensure_synced(core, puuid).await?;
+    let queues = filter_queues(filter);
+    let season = core.season_start_ms();
+    let count = count.clamp(1, 100);
+    let acc = core.db.account(puuid)?.ok_or(AppError::NotFound)?;
+    let mut exhausted = false;
+    // «Загрузить ещё» дальше локальной базы — дотягиваем из Match-V5 (P0).
+    if offset > 0 && acc.season_done_at.is_none() && offset + count > core.db.count_matches(puuid, queues, season)? {
+        exhausted = profile::fetch_older(core, puuid, queues, count as u32).await? == 0;
+    }
+    let items = core.db.match_page(puuid, queues, season, offset, count)?;
+    let db_count = core.db.count_matches(puuid, queues, season)?;
+    let done = acc.season_done_at.is_some() || exhausted;
+    let end = offset + items.len() as i64;
+    // Дальше есть игры: в базе, или (сезон ещё не докачан) на сервере Riot.
+    let next_offset = if end < db_count {
+        Some(end)
+    } else if done || items.is_empty() {
+        None
+    } else {
+        Some(end)
+    };
+    // Сколько всего — точно знаем, только когда сезон докачан или сервер больше ничего не отдаёт.
+    let total_known = done || next_offset.is_none();
+    Ok(MatchPageDto { items, total: db_count.max(end), total_known, next_offset })
+}
+
+pub async fn get_match_details(core: &Arc<Core>, match_id: &str) -> AppResult<MatchDetailsDto> {
+    if let Some(m) = core.db.match_details(match_id)? {
+        return Ok(m);
+    }
+    let (raw, m) = core.riot.match_by_id(Priority::Interactive, match_id).await?.ok_or(AppError::NotFound)?;
+    core.db.insert_match(&m, &raw)?;
+    core.db.match_details(match_id)?.ok_or(AppError::NotFound)
+}
+
+/// Ранги игроков раскрытого матча: rank_cache (час), недостающие — league-v4 (P0, параллельно).
+pub async fn get_ranks(core: &Arc<Core>, puuids: &[String]) -> AppResult<HashMap<String, Option<RankDto>>> {
+    let now = now_ms();
+    let mut out = HashMap::new();
+    let mut set = JoinSet::new();
+    for p in puuids {
+        if p.starts_with("bot-") {
+            out.insert(p.clone(), None);
+            continue;
+        }
+        let (_, fetched) = core.db.league(p)?;
+        if fetched.is_some_and(|f| now - f < RANK_TTL_MS) {
+            continue;
+        }
+        let (c, p) = (core.clone(), p.clone());
+        set.spawn(async move {
+            let r = c.riot.league_by_puuid(Priority::Interactive, &p).await;
+            if let Ok(entries) = &r {
+                let _ = c.db.save_league(&p, entries, now_ms());
+            }
+            r.map(|_| ())
+        });
+    }
+    while let Some(r) = set.join_next().await {
+        if let Ok(Err(AppError::KeyExpired)) = r {
+            return Err(AppError::KeyExpired);
+        }
+    }
+    for p in puuids {
+        if out.contains_key(p) {
+            continue;
+        }
+        let (entries, _) = core.db.league(p)?;
+        let pick = entries.iter().find(|e| e.queue == "RANKED_SOLO_5x5").or_else(|| entries.iter().find(|e| e.queue == "RANKED_FLEX_SR"));
+        out.insert(p.clone(), pick.map(|e| RankDto { tier: e.tier.clone(), division: e.division.clone(), lp: e.lp }));
+    }
+    Ok(out)
+}
+
+// ——— Текущая игра (этап 2: базовые данные spectator, без загрузки истории игроков) ———
+
+pub async fn get_live_game(core: &Arc<Core>, puuid: &str) -> AppResult<Option<LiveGameDto>> {
+    let cached = core.live.lock().unwrap().get(puuid).filter(|e| e.fetched_at.elapsed() < LIVE_FRESH).map(|e| e.game.clone());
+    let game = match cached {
+        Some(g) => g,
+        None => {
+            let g = core.riot.active_game(Priority::Interactive, puuid).await?;
+            apply_live(core, puuid, g.clone());
+            g
+        }
+    };
+    Ok(game.map(|g| live_dto(core, puuid, &g)))
+}
+
+fn live_dto(core: &Arc<Core>, subject: &str, g: &CurrentGame) -> LiveGameDto {
+    let participants = g
+        .participants
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let puuid = p.puuid.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| format!("bot-{i}"));
+            let (name, tag) = match p.riot_id.as_deref().and_then(|r| r.split_once('#')) {
+                Some((n, t)) => (n.to_string(), t.to_string()),
+                None => (p.riot_id.clone().unwrap_or_else(|| "Бот".into()), String::new()),
+            };
+            let perks = p.perks.clone().unwrap_or_default();
+            let id = |i: usize| perks.perk_ids.get(i).copied().unwrap_or(0) as i32;
+            let runes = RunePageDto {
+                primary_style: perks.perk_style as i32,
+                sub_style: perks.perk_sub_style as i32,
+                primary: [id(0), id(1), id(2), id(3)],
+                secondary: [id(4), id(5)],
+                shards: [id(6), id(7), id(8)],
+            };
+            // Ранг и уровень — только из локального кэша (полная загрузка — этап 3).
+            let (entries, _) = core.db.league(&puuid).unwrap_or_default();
+            let rank = entries.iter().find(|e| e.queue == "RANKED_SOLO_5x5").or_else(|| entries.iter().find(|e| e.queue == "RANKED_FLEX_SR")).cloned();
+            let level = core.db.account(&puuid).ok().flatten().map(|a| a.level).filter(|&l| l > 0);
+            LiveParticipantDto {
+                puuid,
+                riot_id_game_name: name,
+                riot_id_tagline: tag,
+                champion_id: p.champion_id,
+                team_id: p.team_id,
+                position: if p.spell1_id == 11 || p.spell2_id == 11 { Some("JUNGLE".into()) } else { None },
+                spells: [p.spell1_id, p.spell2_id],
+                keystone: id(0) as i64,
+                primary_style: perks.perk_style,
+                sub_style: perks.perk_sub_style,
+                runes,
+                rank,
+                summoner_level: level,
+            }
+        })
+        .collect();
+    LiveGameDto {
+        game_id: match_id_of(g),
+        queue_id: g.game_queue_config_id.unwrap_or(0),
+        start_ts: if g.game_start_time > 0 { g.game_start_time } else { now_ms() },
+        subject_puuid: subject.to_string(),
+        participants,
+        bans: g.banned_champions.iter().filter(|b| b.champion_id > 0).map(|b| LiveBanDto { team_id: b.team_id, champion_id: b.champion_id }).collect(),
+    }
+}
+
+/// Этап 2: история игроков лайв-игры не загружается — только своя, из базы.
+pub async fn get_live_forms(core: &Arc<Core>, game: &LiveGameRef) -> AppResult<LiveFormsStateDto> {
+    let mut loaded = HashMap::new();
+    if game.participants.iter().any(|p| p.puuid == game.subject_puuid) {
+        loaded.insert(game.subject_puuid.clone(), core.db.recent_games(&game.subject_puuid, 20)?);
+    }
+    Ok(LiveFormsStateDto { game_id: game.game_id.clone(), order: Vec::new(), loaded })
+}
+
+// ——— Ключ, состояние ———
+
+pub fn api_status(core: &Arc<Core>) -> ApiStatusDto {
+    let usable = core.config.read().unwrap().api_key.is_usable();
+    ApiStatusDto { key_status: if !usable || core.riot.key_expired() { "expired" } else { "ok" } }
+}
+
+/// «Перечитать»: заново читаем .env и проверяем ключ одним запросом (summoner-v4 выбранного аккаунта).
+pub async fn reload_env(core: &Arc<Core>) -> AppResult<ApiStatusDto> {
+    let cfg = core.reload_config();
+    let status = if !cfg.api_key.is_usable() {
+        "expired"
+    } else if let Some(puuid) = core.selected_own() {
+        match core.riot.summoner_by_puuid(Priority::Interactive, &puuid).await {
+            Ok(Some(s)) => {
+                core.db.update_summoner(&puuid, s.profile_icon_id, s.summoner_level, now_ms())?;
+                "ok"
+            }
+            Ok(None) => "ok",
+            Err(AppError::KeyExpired) => "expired",
+            Err(e) => return Err(e),
+        }
+    } else {
+        "ok"
+    };
+    core.emitter.emit(names::API_STATUS, serde_json::json!({ "keyStatus": status }));
+    if status == "ok" {
+        core.backfill_wakeup.notify_one();
+    }
+    Ok(ApiStatusDto { key_status: status })
+}
+
+pub fn select_account(core: &Arc<Core>, puuid: &str) -> AppResult<()> {
+    core.select(puuid)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackendStatusDto {
+    pub rate: RateStatus,
+    pub progress: Vec<SyncProgressDto>,
+    pub backfill_enabled: bool,
+    pub backfill_limit: Option<u32>,
+    pub data_dir: String,
+}
+
+pub fn backend_status(core: &Arc<Core>) -> BackendStatusDto {
+    let cfg = core.cfg();
+    BackendStatusDto {
+        rate: core.riot.scheduler().status(),
+        progress: core.progress.lock().unwrap().values().cloned().collect(),
+        backfill_enabled: cfg.backfill_enabled,
+        backfill_limit: cfg.backfill_limit,
+        data_dir: crate::config::data_dir().display().to_string(),
+    }
+}

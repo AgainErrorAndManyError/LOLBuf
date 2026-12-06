@@ -1,0 +1,150 @@
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { cx } from '../lib/cx';
+
+/** Короткая подсказка к кнопке. position: fixed — не обрезается прокруткой. */
+export function Tip({ label, children, side = 'right' }: { label: ReactNode; children: ReactElement; side?: 'right' | 'bottom' }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const [rect, setRect] = useState<DOMRect | null>(null);
+  const show = () => ref.current && setRect(ref.current.getBoundingClientRect());
+  const hide = () => setRect(null);
+  return (
+    <span ref={ref} onMouseEnter={show} onMouseLeave={hide} onFocusCapture={show} onBlurCapture={hide} className="relative inline-flex">
+      {children}
+      {rect &&
+        createPortal(
+          <span
+            role="tooltip"
+            className={cx(
+              'pointer-events-none fixed z-50 animate-fade rounded-[6px] border border-line bg-abyss px-2.5 py-1.5 text-sm font-medium whitespace-nowrap text-ink shadow-[0_6px_18px_rgb(0_0_0/0.45)]',
+              side === 'right' ? '-translate-y-1/2' : '-translate-x-1/2',
+            )}
+            style={side === 'right' ? { left: rect.right + 12, top: rect.top + rect.height / 2 } : { left: rect.left + rect.width / 2, top: rect.bottom + 8 }}
+          >
+            {label}
+          </span>,
+          document.body,
+        )}
+    </span>
+  );
+}
+
+/** Панель под кнопкой: по левому краю кнопки (start) или по правому (end). Закрывается по Esc и клику мимо. */
+export function Popover({
+  anchor,
+  open,
+  onClose,
+  label,
+  align = 'start',
+  children,
+  className,
+}: {
+  anchor: HTMLElement | null;
+  open: boolean;
+  onClose: () => void;
+  label: string;
+  align?: 'start' | 'end';
+  children: ReactNode;
+  className?: string;
+}) {
+  const panel = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<{ left?: number; right?: number; top: number } | null>(null);
+
+  useLayoutEffect(() => {
+    if (!open || !anchor) return;
+    const r = anchor.getBoundingClientRect();
+    const top = r.bottom + 8;
+    setPos(align === 'start' ? { left: Math.max(8, r.left), top } : { right: Math.max(8, window.innerWidth - r.right), top });
+  }, [open, anchor, align]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+        anchor?.focus();
+      }
+    };
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (panel.current?.contains(t) || anchor?.contains(t)) return;
+      onClose();
+    };
+    document.addEventListener('keydown', onKey);
+    document.addEventListener('mousedown', onDown);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('mousedown', onDown);
+    };
+  }, [open, onClose, anchor]);
+
+  if (!open || !pos) return null;
+  return createPortal(
+    <div
+      ref={panel}
+      role="dialog"
+      aria-label={label}
+      className={cx(
+        'fixed z-40 max-h-[calc(100vh-72px)] animate-reveal overflow-y-auto rounded-[10px] border border-line bg-panel shadow-[0_14px_40px_rgb(0_0_0/0.5)]',
+        className,
+      )}
+      style={pos}
+    >
+      {children}
+    </div>,
+    document.body,
+  );
+}
+
+/** Модальный диалог на нативном <dialog>: фокус, Esc и фон — от браузера. */
+export function Modal({ open, onClose, title, children }: { open: boolean; onClose: () => void; title: string; children: ReactNode }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const d = ref.current;
+    if (!d) return;
+    if (open && !d.open) d.showModal();
+    if (!open && d.open) d.close();
+  }, [open]);
+  return (
+    <dialog
+      ref={ref}
+      onClose={onClose}
+      onMouseDown={(e) => {
+        if (e.target === ref.current) onClose();
+      }}
+      aria-label={title}
+      className="m-auto w-[min(440px,calc(100vw-32px))] rounded-[12px] border border-line bg-panel p-0 text-ink shadow-[0_24px_64px_rgb(0_0_0/0.55)] open:animate-reveal"
+    >
+      {open && children}
+    </dialog>
+  );
+}
+
+export function Switch({ checked, onChange, label, hint }: { checked: boolean; onChange: (v: boolean) => void; label: string; hint?: string }) {
+  const id = useId();
+  return (
+    <label className="flex cursor-pointer items-start justify-between gap-4 py-2">
+      <span>
+        <span id={`${id}-l`} className="block text-sm text-ink">
+          {label}
+        </span>
+        {hint && (
+          <span id={`${id}-h`} className="mt-0.5 block text-xs text-ink-3">
+            {hint}
+          </span>
+        )}
+      </span>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        aria-labelledby={`${id}-l`}
+        aria-describedby={hint ? `${id}-h` : undefined}
+        onClick={() => onChange(!checked)}
+        className={cx('relative mt-0.5 h-5 w-9 shrink-0 rounded-full transition-colors', checked ? 'bg-brass' : 'bg-line')}
+      >
+        <span className={cx('absolute top-0.5 left-0.5 size-4 rounded-full bg-ink transition-transform duration-150', checked && 'translate-x-4')} />
+      </button>
+    </label>
+  );
+}

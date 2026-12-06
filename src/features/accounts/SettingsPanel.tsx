@@ -1,0 +1,172 @@
+import { useQueryClient } from '@tanstack/react-query';
+import { LoaderCircle, Plus } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { useAccounts, useLiveGame } from '../../app/queries';
+import { useSubjectPuuid, useUi } from '../../app/store';
+import { Switch } from '../../components/overlay';
+import { getBackendStatus, IN_TAURI, mock, onRateStatus, onSyncProgress, reloadEnv } from '../../lib/api';
+import { cx } from '../../lib/cx';
+import { profileIcon } from '../../lib/staticData';
+import type { BackendStatusDto } from '../../lib/types';
+
+export function SettingsPanel({ onAddAccount }: { onAddAccount: () => void }) {
+  const qc = useQueryClient();
+  const { data: accounts } = useAccounts();
+  const keyStatus = useUi((s) => s.keyStatus);
+  const bumpLiveEpoch = useUi((s) => s.bumpLiveEpoch);
+  const subject = useSubjectPuuid();
+  const { data: live } = useLiveGame(subject);
+  const [reloading, setReloading] = useState(false);
+
+  return (
+    <div className="p-4">
+      <h2 className="text-base font-semibold">Настройки</h2>
+
+      <section className="mt-3">
+        <h3 className="text-sm font-medium text-ink-2">Мои аккаунты</h3>
+        <ul className="mt-1.5 space-y-1">
+          {accounts?.map((a) => (
+            <li key={a.puuid} className="flex items-center gap-2 text-sm">
+              <img src={profileIcon(a.profileIconId)} alt="" className="size-6 rounded-full bg-raised" draggable={false} />
+              <span>
+                {a.gameName}
+                <span className="text-ink-3">#{a.tagLine}</span>
+              </span>
+            </li>
+          ))}
+        </ul>
+        <button type="button" className="btn btn-secondary mt-2.5 h-8 w-full" onClick={onAddAccount}>
+          <Plus size={15} strokeWidth={2.25} />
+          Добавить аккаунт
+        </button>
+      </section>
+
+      <section className="mt-3 rounded-[8px] bg-ground p-3">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-medium">Ключ Riot API</h3>
+            <p className={cx('mt-0.5 text-xs', keyStatus === 'ok' ? 'text-ink-3' : 'text-loss')}>
+              {keyStatus === 'ok' ? 'Работает. Лимит: 20 запросов в секунду, 100 за 2 минуты.' : 'Истёк. Замените RIOT_API_KEY в .env.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            className="btn btn-secondary h-8 px-3"
+            disabled={reloading}
+            onClick={async () => {
+              setReloading(true);
+              await reloadEnv();
+              setReloading(false);
+            }}
+          >
+            {reloading && <LoaderCircle size={14} className="animate-spin-slow" />}
+            Перечитать .env
+          </button>
+        </div>
+        <p className="mt-2 text-xs text-ink-3">Файл .env лежит рядом с LolBuff.exe.</p>
+      </section>
+
+      {IN_TAURI ? (
+        <BackendStatus />
+      ) : (
+      <section className="mt-4">
+        <h3 className="text-sm font-medium text-ink-2">Только для макета</h3>
+        <div className="mt-1 divide-y divide-line-soft">
+          <Switch
+            label="Ключ истёк"
+            hint="Показать баннер ошибки ключа"
+            checked={keyStatus === 'expired'}
+            onChange={(v) => mock.setKeyExpired(v)}
+          />
+          {subject && (
+            <Switch
+              label="Открытый профиль сейчас в игре"
+              hint="Вкладка «Текущая игра» и отметка в панели"
+              checked={!!live}
+              onChange={async (v) => {
+                mock.setLive(subject, v);
+                await qc.invalidateQueries({ queryKey: ['live', subject] });
+              }}
+            />
+          )}
+          {live && (
+            <div className="flex items-center justify-between gap-3 py-2">
+              <span className="text-sm">Загрузить историю игроков заново</span>
+              <button
+                type="button"
+                className="btn btn-secondary h-8 px-3"
+                onClick={() => {
+                  mock.restartLiveForms(live);
+                  bumpLiveEpoch();
+                  useUi.getState().setTab('live');
+                }}
+              >
+                Повторить
+              </button>
+            </div>
+          )}
+        </div>
+      </section>
+      )}
+    </div>
+  );
+}
+
+/** Состояние бэкенда: занятость лимитов Riot API, очередь запросов, докачка сезона. */
+function BackendStatus() {
+  const { data: accounts } = useAccounts();
+  const [st, setSt] = useState<BackendStatusDto | null>(null);
+  useEffect(() => {
+    let alive = true;
+    getBackendStatus().then((s) => alive && setSt(s));
+    const offRate = onRateStatus((rate) => setSt((prev) => (prev ? { ...prev, rate } : prev)));
+    const offSync = onSyncProgress((p) =>
+      setSt((prev) => (prev ? { ...prev, progress: [...prev.progress.filter((x) => x.puuid !== p.puuid || x.phase !== p.phase), p] } : prev)),
+    );
+    return () => {
+      alive = false;
+      offRate();
+      offSync();
+    };
+  }, []);
+  if (!st) return null;
+  const queued = st.rate.queued.reduce((a, b) => a + b, 0);
+  const name = (puuid: string) => accounts?.find((a) => a.puuid === puuid)?.gameName ?? puuid.slice(0, 8);
+  const season = st.progress.filter((p) => p.phase === 'season' && (p.running || p.total > 0));
+  return (
+    <section className="mt-4">
+      <h3 className="text-sm font-medium text-ink-2">Состояние</h3>
+      <dl className="mt-1.5 space-y-1 text-xs text-ink-3">
+        <div className="flex justify-between gap-3">
+          <dt>Запросов к Riot с запуска</dt>
+          <dd className="text-ink-2 tabular-nums">{st.rate.total}</dd>
+        </div>
+        {st.rate.windows.map((w) => (
+          <div key={w.windowSecs} className="flex justify-between gap-3">
+            <dt>Лимит за {w.windowSecs === 1 ? 'секунду' : w.windowSecs === 120 ? '2 минуты' : `${w.windowSecs} с`}</dt>
+            <dd className="text-ink-2 tabular-nums">
+              {w.used} / {w.limit}
+            </dd>
+          </div>
+        ))}
+        {(queued > 0 || st.rate.blockedSecs > 0) && (
+          <div className="flex justify-between gap-3">
+            <dt>В очереди</dt>
+            <dd className="text-ink-2 tabular-nums">
+              {queued}
+              {st.rate.blockedSecs > 0 && `, пауза ${st.rate.blockedSecs} с`}
+            </dd>
+          </div>
+        )}
+        {season.map((p) => (
+          <div key={p.puuid} className="flex justify-between gap-3">
+            <dt>Сезон {name(p.puuid)}</dt>
+            <dd className="text-ink-2 tabular-nums">{p.running ? `докачка ${p.done} / ${p.total}` : `докачано ${p.done}`}</dd>
+          </div>
+        ))}
+        {!st.backfillEnabled && <p>Фоновая докачка сезона выключена.</p>}
+        {st.backfillEnabled && st.backfillLimit != null && <p>Докачка ограничена: {st.backfillLimit} матчей за проход.</p>}
+      </dl>
+    </section>
+  );
+}

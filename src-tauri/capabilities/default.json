@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Окно LolBuff: команды бэкенда и события",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}
