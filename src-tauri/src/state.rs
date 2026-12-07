@@ -17,6 +17,8 @@ use crate::error::AppResult;
 use crate::riot::ratelimit::Limit;
 use crate::riot::{RiotClient, Scheduler};
 use crate::sync::events::GameEvent;
+use crate::sync::live::LiveHub;
+use crate::sync::roles::PositionSource;
 
 /// Последний ответ spectator по игроку.
 #[derive(Clone)]
@@ -42,6 +44,10 @@ pub struct Core {
     pub progress: Mutex<HashMap<String, SyncProgressDto>>,
     /// Куда источники событий (опрос spectator, позже LCU) шлют «игра началась / закончилась».
     pub events_tx: Mutex<Option<mpsc::UnboundedSender<GameEvent>>>,
+    /// Загрузки лайв-игр: ранги и уровни участников, полоски «последние 10 игр».
+    pub live_hub: LiveHub,
+    /// Внешние источники позиций игроков лайв-игры (этап 4: LCU, `assignedPosition` союзников).
+    pub position_sources: RwLock<Vec<Arc<dyn PositionSource>>>,
 }
 
 impl Core {
@@ -82,6 +88,8 @@ impl Core {
             backfill_wakeup: Notify::new(),
             progress: Mutex::new(HashMap::new()),
             events_tx: Mutex::new(None),
+            live_hub: LiveHub::default(),
+            position_sources: RwLock::new(Vec::new()),
         }))
     }
 
@@ -140,6 +148,12 @@ impl Core {
         self.emitter.emit(names::ACCOUNT_REBOUND, json!({ "from": old, "to": new }));
         self.emit_profile_updated(new);
         Ok(())
+    }
+
+    /// Подключить источник позиций (этап 4: LCU). Его позиции закрепляются поверх эвристики ролей.
+    pub fn add_position_source(&self, src: Arc<dyn PositionSource>) {
+        log::info!("источник позиций лайв-игры: {}", src.name());
+        self.position_sources.write().unwrap().push(src);
     }
 
     pub fn select(&self, puuid: &str) -> AppResult<()> {

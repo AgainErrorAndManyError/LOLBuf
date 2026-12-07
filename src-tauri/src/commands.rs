@@ -100,8 +100,8 @@ pub async fn get_ranks(core: Ctx<'_>, puuids: Vec<String>) -> Res<HashMap<String
 }
 
 #[tauri::command]
-pub async fn get_live_game(core: Ctx<'_>, puuid: String) -> Res<Option<LiveGameDto>> {
-    service::get_live_game(&core, &puuid).await
+pub async fn get_live_game(core: Ctx<'_>, puuid: String, force: Option<bool>) -> Res<Option<LiveGameDto>> {
+    service::get_live_game(&core, &puuid, force.unwrap_or(false)).await
 }
 
 #[tauri::command]

@@ -7,17 +7,22 @@
 //! cargo run --example smoke -- rekey                     после смены ключа: проверка проекта, перепривязка
 //!                                                        своих аккаунтов и синк выбранного
 //! cargo run --example smoke -- status                    что лежит в базе (0 запросов)
+//! cargo run --example smoke -- live ["Name#Tag"]         лайв-игра: игрока или первого найденного в игре из верха
+//!                                                        ладдера (featured-games личному ключу закрыт) — роли, ранги,
+//!                                                        порядок и загрузка полосок, число запросов
 //!
-//! База — та же, что у приложения: %APPDATA%\LolBuff\lolbuff.db.
+//! База — та же, что у приложения: %APPDATA%\LolBuff\lolbuff.db. Для проверок на чужих данных задайте
+//! LOLBUFF_DATA_DIR на отдельную папку: тогда живая база приложения не трогается.
 
 use std::sync::Arc;
 
 use lolbuff_lib::db::now_ms;
+use lolbuff_lib::dto::{LiveGameRef, LiveParticipantRef, RunStatus};
 use lolbuff_lib::emit::LogEmitter;
 use lolbuff_lib::riot::Priority;
 use lolbuff_lib::service;
 use lolbuff_lib::state::Core;
-use lolbuff_lib::sync::{profile, rebind, season};
+use lolbuff_lib::sync::{profile, rebind, roles, season};
 
 fn split_riot_id(s: &str) -> (String, String) {
     match s.rsplit_once('#') {
@@ -140,6 +145,11 @@ async fn main() {
             let n2 = rebind::check_key_project(&core, Priority::Interactive).await.expect("check again");
             assert_eq!(n2, 0);
         }
+        "live" => live(&core, args.get(1).map(String::as_str)).await,
+        // Только найти игрока с ладдера в игре (Riot ID — в строке «в игре:»), без загрузки самой игры.
+        "find" => {
+            find_live_player(&core).await;
+        }
         "add" => {
             for riot_id in &args[1..] {
                 let puuid = resolve(&core, riot_id).await;
@@ -156,4 +166,119 @@ async fn main() {
         log::info!("свой: {} — матчей сезона в базе {n}, синк {}", a.riot_id(), if a.updated_at > 0 { "был" } else { "ещё не было" });
     }
     log::info!("БАЗА: матчей {m}, строк участников {p}, снимков LP {s}. ВСЕГО ЗАПРОСОВ К RIOT ЗА ЗАПУСК: {}", core.riot.request_count() - r0);
+}
+
+/// Игрок из верха ладдера EUW, который сейчас в игре на Ущелье: league-v4 (1 запрос) + spectator по одному (P0).
+async fn find_live_player(core: &Arc<Core>) -> String {
+    let mut checked = 0;
+    for tier in ["challenger", "grandmaster", "master"] {
+        let mut list = core.riot.apex_league(Priority::Interactive, tier).await.expect("league-v4").entries;
+        list.sort_by_key(|e| std::cmp::Reverse(e.league_points));
+        log::info!("{tier}: игроков {}", list.len());
+        for e in list.iter().filter(|e| !e.puuid.is_empty()) {
+            if checked >= 60 {
+                panic!("за {checked} проверок spectator никого в игре не нашли");
+            }
+            checked += 1;
+            if let Some(g) = core.riot.active_game(Priority::Interactive, &e.puuid).await.expect("spectator") {
+                let p = g.participants.iter().find(|p| p.puuid.as_deref() == Some(e.puuid.as_str())).expect("игрок в своей игре");
+                log::info!(
+                    "в игре: {} ({}, {} LP) — EUW1_{} очередь {:?}, карта {}, проверено {checked}",
+                    p.riot_id.as_deref().unwrap_or("?"),
+                    tier,
+                    e.league_points,
+                    g.game_id,
+                    g.game_queue_config_id,
+                    g.map_id
+                );
+                if g.map_id == 11 {
+                    return e.puuid.clone();
+                }
+            }
+        }
+    }
+    panic!("в игре на Ущелье никого не нашли");
+}
+
+fn champ(id: i64) -> String {
+    roles::champion_key(id).map(str::to_string).unwrap_or_else(|| format!("#{id}"))
+}
+
+/// Лайв-игра от начала до конца загрузки, как её видит вкладка «Текущая игра».
+async fn live(core: &Arc<Core>, riot_id: Option<&str>) {
+    let r0 = core.riot.request_count();
+    let t0 = std::time::Instant::now();
+    let subject = match riot_id {
+        Some(id) => resolve(core, id).await,
+        None => find_live_player(core).await,
+    };
+    let game = service::get_live_game(core, &subject, false).await.expect("get_live_game").expect("игрок не в игре");
+    let r_spectator = core.riot.request_count() - r0;
+    log::info!("ИГРА {} очередь {} — базовые данные за {} мс, запросов {r_spectator}", game.game_id, game.queue_id, t0.elapsed().as_millis());
+
+    // Ранги и уровни догружаются в фоне.
+    for _ in 0..240 {
+        if core.live_hub.enrich_pending() == 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    log::info!("ранги и уровни за {} мс", t0.elapsed().as_millis());
+    let game = service::get_live_game(core, &subject, false).await.expect("get_live_game (кэш)").expect("игра пропала");
+    let name = |puuid: &str| game.participants.iter().find(|p| p.puuid == puuid).map(|p| format!("{}#{}", p.riot_id_game_name, p.riot_id_tagline)).unwrap_or_default();
+    for p in &game.participants {
+        let rank = p.rank.as_ref().map(|r| format!("{} {} {} LP ({}–{})", r.tier, r.division.as_deref().unwrap_or(""), r.lp, r.wins, r.losses)).unwrap_or_else(|| "без ранга".into());
+        log::info!(
+            "  {} {:<8} {:<14} спеллы {:?} {:<28} ур {:>4} {}{}",
+            p.team_id,
+            p.position.as_deref().unwrap_or("—"),
+            champ(p.champion_id),
+            p.spells,
+            format!("{}#{}", p.riot_id_game_name, p.riot_id_tagline),
+            p.summoner_level.map(|l| l.to_string()).unwrap_or_else(|| "?".into()),
+            rank,
+            p.rank_status.map(|s| format!(" [{s}]")).unwrap_or_default(),
+        );
+    }
+    let bans: Vec<String> = game.bans.iter().map(|b| format!("{}:{}", b.team_id, champ(b.champion_id))).collect();
+    log::info!("  баны: {}", bans.join(", "));
+
+    let gref = LiveGameRef {
+        game_id: game.game_id.clone(),
+        subject_puuid: game.subject_puuid.clone(),
+        queue_id: game.queue_id,
+        participants: game.participants.iter().map(|p| LiveParticipantRef { puuid: p.puuid.clone(), team_id: p.team_id, position: p.position.clone() }).collect(),
+    };
+    let forms = service::get_live_forms(core, &gref).await.expect("get_live_forms");
+    let me = game.participants.iter().find(|p| p.puuid == game.subject_puuid).expect("субъект");
+    log::info!("ПОРЯДОК (субъект {} — {}):", name(&me.puuid), me.position.as_deref().unwrap_or("роль неизвестна"));
+    for (i, p) in forms.order.iter().enumerate() {
+        let pl = game.participants.iter().find(|x| x.puuid == *p).unwrap();
+        log::info!("  {}. {} {} {}", i + 1, if pl.team_id == me.team_id { "союзник" } else { "враг   " }, pl.position.as_deref().unwrap_or("—"), name(p));
+    }
+    let mut last = usize::MAX;
+    for _ in 0..600 {
+        let Some((status, done, total)) = core.live_hub.status(&game.game_id) else { break };
+        if done != last {
+            log::info!("полоски: {done}/{total} ({:?}), {} с", status, t0.elapsed().as_secs());
+            last = done;
+        }
+        if matches!(status, RunStatus::Done | RunStatus::Cancelled) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    let forms = service::get_live_forms(core, &gref).await.expect("get_live_forms");
+    for p in &forms.order {
+        let strip: String = forms.loaded.get(p).map(|g| g.iter().map(|x| if x.win { 'W' } else { 'L' }).collect()).unwrap_or_else(|| "—".into());
+        log::info!("  {:<28} {strip}", name(p));
+    }
+    let req = core.live_hub.requests(&game.game_id);
+    log::info!("ЗАПРОСОВ НА ЛАЙВ-ИГРУ: {req}; счётчик клиента {}; {} с", core.riot.request_count() - r0, t0.elapsed().as_secs());
+
+    // Повторное открытие вкладки: всё из кэша.
+    let r1 = core.riot.request_count();
+    service::get_live_game(core, &subject, false).await.expect("повтор get_live_game");
+    service::get_live_forms(core, &gref).await.expect("повтор get_live_forms");
+    log::info!("ПОВТОРНОЕ ОТКРЫТИЕ: запросов {}", core.riot.request_count() - r1);
 }

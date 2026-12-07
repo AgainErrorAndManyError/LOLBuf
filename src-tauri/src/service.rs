@@ -17,15 +17,11 @@ use crate::db::{filter_queues, group_queues, now_ms, StatRow};
 use crate::dto::*;
 use crate::emit::names;
 use crate::error::{AppError, AppResult};
-use crate::riot::dto::CurrentGame;
 use crate::riot::scheduler::RateStatus;
 use crate::riot::Priority;
 use crate::state::Core;
-use crate::sync::events::{apply_live, match_id_of, LIVE_FRESH};
-use crate::sync::{lp, profile, rebind};
-
-/// Ранги других игроков (раскрытый матч) живут в кэше час.
-const RANK_TTL_MS: i64 = 3_600_000;
+use crate::sync::live::RANK_TTL_MS;
+use crate::sync::{live, lp, profile, rebind};
 
 fn round1(x: f64) -> f64 {
     (x * 10.0).round() / 10.0
@@ -348,94 +344,36 @@ pub async fn get_ranks(core: &Arc<Core>, puuids: &[String]) -> AppResult<HashMap
     Ok(out)
 }
 
-// ——— Текущая игра (этап 2: базовые данные spectator, без загрузки истории игроков) ———
+// ——— Текущая игра (sync/live.rs) ———
 
-pub async fn get_live_game(core: &Arc<Core>, puuid: &str) -> AppResult<Option<LiveGameDto>> {
-    let puuid = &core.db.canonical(puuid)?;
-    let cached = core.live.lock().unwrap().get(puuid).filter(|e| e.fetched_at.elapsed() < LIVE_FRESH).map(|e| e.game.clone());
-    let game = match cached {
-        Some(g) => g,
-        None => {
-            let g = core.riot.active_game(Priority::Interactive, puuid).await?;
-            apply_live(core, puuid, g.clone());
-            g
-        }
-    };
-    Ok(game.map(|g| live_dto(core, puuid, &g)))
+/// Spectator-V5 → участники с ролями, рангами и уровнями из кэша; недостающее догружается в фоне (`live-player`).
+pub async fn get_live_game(core: &Arc<Core>, puuid: &str, force: bool) -> AppResult<Option<LiveGameDto>> {
+    live::get_live_game(core, puuid, force).await
 }
 
-fn live_dto(core: &Arc<Core>, subject: &str, g: &CurrentGame) -> LiveGameDto {
-    let participants = g
-        .participants
-        .iter()
-        .enumerate()
-        .map(|(i, p)| {
-            let puuid = p.puuid.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| format!("bot-{i}"));
-            let (name, tag) = match p.riot_id.as_deref().and_then(|r| r.split_once('#')) {
-                Some((n, t)) => (n.to_string(), t.to_string()),
-                None => (p.riot_id.clone().unwrap_or_else(|| "Бот".into()), String::new()),
-            };
-            let perks = p.perks.clone().unwrap_or_default();
-            let id = |i: usize| perks.perk_ids.get(i).copied().unwrap_or(0) as i32;
-            let runes = RunePageDto {
-                primary_style: perks.perk_style as i32,
-                sub_style: perks.perk_sub_style as i32,
-                primary: [id(0), id(1), id(2), id(3)],
-                secondary: [id(4), id(5)],
-                shards: [id(6), id(7), id(8)],
-            };
-            // Ранг и уровень — только из локального кэша (полная загрузка — этап 3).
-            let (entries, _) = core.db.league(&puuid).unwrap_or_default();
-            let rank = entries.iter().find(|e| e.queue == "RANKED_SOLO_5x5").or_else(|| entries.iter().find(|e| e.queue == "RANKED_FLEX_SR")).cloned();
-            let level = core.db.account(&puuid).ok().flatten().map(|a| a.level).filter(|&l| l > 0);
-            LiveParticipantDto {
-                puuid,
-                riot_id_game_name: name,
-                riot_id_tagline: tag,
-                champion_id: p.champion_id,
-                team_id: p.team_id,
-                position: if p.spell1_id == 11 || p.spell2_id == 11 { Some("JUNGLE".into()) } else { None },
-                spells: [p.spell1_id, p.spell2_id],
-                keystone: id(0) as i64,
-                primary_style: perks.perk_style,
-                sub_style: perks.perk_sub_style,
-                runes,
-                rank,
-                summoner_level: level,
-            }
-        })
-        .collect();
-    LiveGameDto {
-        game_id: match_id_of(g),
-        queue_id: g.game_queue_config_id.unwrap_or(0),
-        start_ts: if g.game_start_time > 0 { g.game_start_time } else { now_ms() },
-        subject_puuid: subject.to_string(),
-        participants,
-        bans: g.banned_champions.iter().filter(|b| b.champion_id > 0).map(|b| LiveBanDto { team_id: b.team_id, champion_id: b.champion_id }).collect(),
-    }
-}
-
-/// Этап 2: история игроков лайв-игры не загружается — только своя, из базы.
+/// Полоски «последние 10 игр»: что уже есть, и порядок, в котором бэкенд догружает остальное (`live-form`).
 pub async fn get_live_forms(core: &Arc<Core>, game: &LiveGameRef) -> AppResult<LiveFormsStateDto> {
-    let mut loaded = HashMap::new();
-    if game.participants.iter().any(|p| p.puuid == game.subject_puuid) {
-        loaded.insert(game.subject_puuid.clone(), core.db.recent_games(&game.subject_puuid, 20)?);
-    }
-    Ok(LiveFormsStateDto { game_id: game.game_id.clone(), order: Vec::new(), loaded })
+    live::forms_state(core, game)
 }
 
 // ——— Ключ, состояние ———
 
 pub fn api_status(core: &Arc<Core>) -> ApiStatusDto {
     let usable = core.config.read().unwrap().api_key.is_usable();
-    ApiStatusDto { key_status: if !usable || core.riot.key_expired() { "expired" } else { "ok" } }
+    if !usable {
+        return ApiStatusDto { key_status: "expired", reason: Some("missing") };
+    }
+    let reason = core.riot.key_reason();
+    ApiStatusDto { key_status: if core.riot.key_expired() { "expired" } else { "ok" }, reason }
 }
 
 /// «Перечитать»: заново читаем .env и проверяем ключ одним запросом (account-v1 своего аккаунта).
 /// Тот же запрос показывает, не из другого ли проекта новый ключ: тогда свои аккаунты перепривязываются.
 pub async fn reload_env(core: &Arc<Core>) -> AppResult<ApiStatusDto> {
     let cfg = core.reload_config();
+    let mut reason = None;
     let status = if !cfg.api_key.is_usable() {
+        reason = Some("missing");
         "expired"
     } else {
         match rebind::check_key_project(core, Priority::Interactive).await {
@@ -445,15 +383,18 @@ pub async fn reload_env(core: &Arc<Core>) -> AppResult<ApiStatusDto> {
                 }
                 "ok"
             }
-            Err(AppError::KeyExpired) => "expired",
+            Err(AppError::KeyExpired) => {
+                reason = core.riot.key_reason();
+                "expired"
+            }
             Err(e) => return Err(e),
         }
     };
-    core.emitter.emit(names::API_STATUS, serde_json::json!({ "keyStatus": status }));
+    core.emitter.emit(names::API_STATUS, serde_json::json!({ "keyStatus": status, "reason": reason }));
     if status == "ok" {
         core.backfill_wakeup.notify_one();
     }
-    Ok(ApiStatusDto { key_status: status })
+    Ok(ApiStatusDto { key_status: status, reason })
 }
 
 pub fn select_account(core: &Arc<Core>, puuid: &str) -> AppResult<()> {

@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { LoaderCircle, RefreshCw, UserPlus } from 'lucide-react';
-import { useLiveGame, useProfile } from '../../app/queries';
+import { useLiveCheck, useLiveGame, useProfile } from '../../app/queries';
 import { useUi } from '../../app/store';
 import { CopyButton, Skeleton, TimeAgo } from '../../components/misc';
 import { RankEmblem } from '../../components/Rank';
@@ -77,17 +77,19 @@ function Actions({ profile }: { profile: ProfileDto }) {
   // Ошибку ключа гасим, как только ключ перечитан: баннер ушёл — подпись тоже.
   const keyStatus = useUi((s) => s.keyStatus);
   const refreshError = refreshErrorText(refresh.error, keyStatus);
-  // На вкладке «Текущая игра» кнопка заново ищет игру (Spectator-V5), а не обновляет статистику.
+  // На вкладке «Текущая игра» кнопка сразу спрашивает Riot об игре (Spectator-V5, мимо 60-секундного кэша),
+  // а не обновляет статистику. Других кнопок проверки во вкладке нет.
   const onLive = useUi((s) => s.tab === 'live');
-  const live = useLiveGame(a.puuid);
-  const busy = onLive ? live.isFetching : refresh.isPending;
+  const live = useLiveGame(a.puuid, a.isOwn || onLive);
+  const liveCheck = useLiveCheck(a.puuid);
+  const busy = onLive ? live.isFetching || liveCheck.checking : refresh.isPending;
 
   return (
     <div className="mt-3.5 flex flex-wrap items-center gap-x-3 gap-y-2">
       <button
         type="button"
         className="btn btn-primary"
-        onClick={() => (onLive ? live.refetch() : refresh.mutate())}
+        onClick={() => (onLive ? liveCheck.check() : refresh.mutate())}
         disabled={busy}
         title={onLive ? 'Заново найти текущую игру' : 'Обновить статистику и матчи'}
       >

@@ -16,7 +16,8 @@ export function SettingsPanel({ onAddAccount }: { onAddAccount: () => void }) {
   const keyStatus = useUi((s) => s.keyStatus);
   const bumpLiveEpoch = useUi((s) => s.bumpLiveEpoch);
   const subject = useSubjectPuuid();
-  const { data: live } = useLiveGame(subject);
+  // Переключатели макета; в приложении не спрашиваем Riot о чужом профиле при открытии настроек.
+  const { data: live } = useLiveGame(subject, !IN_TAURI);
   const [reloading, setReloading] = useState(false);
 
   return (
@@ -48,6 +49,12 @@ export function SettingsPanel({ onAddAccount }: { onAddAccount: () => void }) {
             checked={keyStatus === 'expired'}
             onChange={(v) => mock.setKeyExpired(v)}
           />
+          <div className="flex items-center justify-between gap-3 py-2">
+            <span className="text-sm">Riot ответил 429 (Retry-After 12 с)</span>
+            <button type="button" className="btn btn-secondary h-8 px-3" onClick={() => mock.rateLimited(12)}>
+              Показать
+            </button>
+          </div>
           {subject && (
             <Switch
               label="Открытый профиль сейчас в игре"
@@ -96,8 +103,13 @@ export function SettingsPanel({ onAddAccount }: { onAddAccount: () => void }) {
             disabled={reloading}
             onClick={async () => {
               setReloading(true);
-              await reloadEnv();
-              setReloading(false);
+              try {
+                await reloadEnv();
+              } catch {
+                // Нет связи с Riot: статус ключа не изменился, баннер покажет ошибку при следующем запросе.
+              } finally {
+                setReloading(false);
+              }
             }}
           >
             {reloading && <LoaderCircle size={14} className="animate-spin-slow" />}

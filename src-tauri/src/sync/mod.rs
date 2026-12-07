@@ -1,9 +1,11 @@
 //! Синхронизация данных с Riot API и политика обновления.
 
 pub mod events;
+pub mod live;
 pub mod lp;
 pub mod profile;
 pub mod rebind;
+pub mod roles;
 pub mod season;
 
 use std::sync::Arc;

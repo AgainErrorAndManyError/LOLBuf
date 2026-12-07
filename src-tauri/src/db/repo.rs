@@ -565,6 +565,35 @@ impl Db {
         })
     }
 
+    /// Последние `n` игр игрока в заданных очередях (своя полоска в лайв-игре).
+    pub fn recent_games_in(&self, puuid: &str, queues: &[i32], n: i64) -> AppResult<Vec<RecentGameDto>> {
+        let q = placeholders(queues.len());
+        self.with(|c| {
+            let sql = format!("SELECT match_id, champ, win FROM participants WHERE puuid = ? AND start_ts >= ? AND queue IN ({q}) ORDER BY start_ts DESC LIMIT {n}");
+            let mut st = c.prepare(&sql)?;
+            let rows = st
+                .query_map(params_from_iter(values(puuid, 0, queues)), |r| {
+                    Ok(RecentGameDto { match_id: r.get(0)?, champion_id: r.get(1)?, win: r.get::<_, i64>(2)? != 0 })
+                })?
+                .collect();
+            rows
+        })
+    }
+
+    /// Чемпион и результат игрока в этих матчах, в том же порядке; матчей, которых нет в базе, — пропускает.
+    pub fn games_by_ids(&self, puuid: &str, ids: &[String]) -> AppResult<Vec<RecentGameDto>> {
+        self.with(|c| {
+            let mut st = c.prepare("SELECT champ, win FROM participants WHERE match_id = ?1 AND puuid = ?2")?;
+            let mut out = Vec::with_capacity(ids.len());
+            for id in ids {
+                if let Some((champ, win)) = st.query_row(params![id, puuid], |r| Ok((r.get::<_, i32>(0)?, r.get::<_, i64>(1)? != 0))).optional()? {
+                    out.push(RecentGameDto { match_id: id.clone(), champion_id: champ, win });
+                }
+            }
+            Ok(out)
+        })
+    }
+
     /// Строки участника для агрегатов (новые сверху). `limit` — None: все.
     pub fn stat_rows(&self, puuid: &str, queues: &[i32], since: i64, limit: Option<i64>) -> AppResult<Vec<StatRow>> {
         let q = placeholders(queues.len());

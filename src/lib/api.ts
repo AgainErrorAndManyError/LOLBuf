@@ -4,7 +4,14 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import * as db from '../mocks/db';
-import { buildLiveGame, liveFormsState, onLiveForm as mockOnLiveForm, restartLiveForms } from '../mocks/live';
+import {
+  liveFormsState,
+  liveGameView,
+  onLiveForm as mockOnLiveForm,
+  onLiveFormsStatus as mockOnLiveFormsStatus,
+  onLivePlayer as mockOnLivePlayer,
+  restartLiveForms,
+} from '../mocks/live';
 import { CHAMPIONS, DDRAGON_VERSION, ITEMS, KEYSTONES, RUNE_STYLES, RUNES, SHARDS, SPELLS } from '../mocks/static';
 import type {
   AccountDto,
@@ -14,7 +21,9 @@ import type {
   ChampionSeasonStatDto,
   LiveFormEvent,
   LiveFormsStateDto,
+  LiveFormsStatus,
   LiveGameDto,
+  LivePlayerEvent,
   LpPointDto,
   MatchDetailsDto,
   MatchPageDto,
@@ -24,6 +33,7 @@ import type {
   QueueFilter,
   RankDto,
   RankedQueue,
+  RateLimitedEvent,
   RateStatusDto,
   RecentSummaryDto,
   StaticDataDto,
@@ -215,12 +225,13 @@ export async function getRanks(puuids: string[]): Promise<Record<string, RankDto
 
 // ——— Текущая игра ———
 
-export async function getLiveGame(puuid: string): Promise<LiveGameDto | null> {
-  if (IN_TAURI) return call('get_live_game', { puuid });
+/** `force` — проверка по кнопке: бэкенд спрашивает Riot, даже если ответ моложе 60 с (но не чаще раза в 5 с). */
+export async function getLiveGame(puuid: string, force = false): Promise<LiveGameDto | null> {
+  if (IN_TAURI) return call('get_live_game', { puuid, force });
   // Spectator-V5 — запрос в сеть.
   await wait(300 + Math.random() * 300);
   const seed = seedOrThrow(puuid);
-  return db.isLive(seed) ? buildLiveGame(seed) : null;
+  return db.isLive(seed) ? liveGameView(seed) : null;
 }
 
 export async function getLiveForms(game: LiveGameDto): Promise<LiveFormsStateDto> {
@@ -235,14 +246,36 @@ export function onLiveForm(cb: (e: LiveFormEvent) => void): () => void {
   return mockOnLiveForm(cb);
 }
 
+/** Событие `live-player`: ранг и уровень игрока догружены. */
+export function onLivePlayer(cb: (e: LivePlayerEvent) => void): () => void {
+  if (IN_TAURI) return subscribe('live-player', cb);
+  return mockOnLivePlayer(cb);
+}
+
+/** Событие `live-forms-status`: загрузка полосок закончилась, встала на паузу или отменена (игра закончилась). */
+export function onLiveFormsStatus(cb: (e: { gameId: string; status: LiveFormsStatus }) => void): () => void {
+  if (IN_TAURI) return subscribe('live-forms-status', cb);
+  return mockOnLiveFormsStatus(cb);
+}
+
 // ——— Ключ API ———
 
 const statusListeners = new Set<(s: ApiStatusDto) => void>();
+const rateListeners = new Set<(e: RateLimitedEvent) => void>();
+
+/** Событие `rate-limited`: Riot ответил 429, запросы ждут Retry-After. */
+export function onRateLimited(cb: (e: RateLimitedEvent) => void): () => void {
+  if (IN_TAURI) return subscribe('rate-limited', cb);
+  rateListeners.add(cb);
+  return () => rateListeners.delete(cb);
+}
 
 export async function getApiStatus(): Promise<ApiStatusDto> {
   if (IN_TAURI) return call('get_api_status');
-  return { keyStatus: db.flags.keyExpired ? 'expired' : 'ok' };
+  return mockStatus();
 }
+
+const mockStatus = (): ApiStatusDto => ({ keyStatus: db.flags.keyExpired ? 'expired' : 'ok', reason: db.flags.keyExpired ? 'forbidden' : null });
 
 /** Событие `api-status`: бэкенд получил 401/403 или ключ снова рабочий. */
 export function onApiStatus(cb: (s: ApiStatusDto) => void): () => void {
@@ -252,7 +285,7 @@ export function onApiStatus(cb: (s: ApiStatusDto) => void): () => void {
 }
 
 function emitStatus() {
-  const s: ApiStatusDto = { keyStatus: db.flags.keyExpired ? 'expired' : 'ok' };
+  const s = mockStatus();
   for (const cb of statusListeners) cb(s);
 }
 
@@ -327,5 +360,9 @@ export const mock = {
   },
   restartLiveForms(game: LiveGameDto) {
     restartLiveForms(game, db.recentGames(seedOrThrow(game.subjectPuuid)));
+  },
+  /** Как будто Riot ответил 429 с Retry-After. */
+  rateLimited(retryAfterSecs: number) {
+    for (const cb of rateListeners) cb({ retryAfterSecs, scope: 'application' });
   },
 };

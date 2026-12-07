@@ -65,6 +65,8 @@ pub fn apply_live(core: &Core, puuid: &str, game: Option<CurrentGame>) {
         prev
     };
     core.emitter.emit(names::LIVE_STATUS, json!({ "puuid": puuid, "inGame": game.is_some() }));
+    // Игра закончилась или сменилась — загрузка полосок по ней больше не нужна.
+    core.live_hub.on_spectator(core, puuid, game.as_ref().map(match_id_of).as_deref());
     let own = core.db.account(puuid).ok().flatten().is_some_and(|a| a.is_own);
     if !own {
         return;

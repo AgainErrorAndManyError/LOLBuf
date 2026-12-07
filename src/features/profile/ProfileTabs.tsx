@@ -1,4 +1,4 @@
-import { useLiveGame } from '../../app/queries';
+import { useLiveGame, useProfile } from '../../app/queries';
 import { useUi, type Tab } from '../../app/store';
 import { useIndicator } from '../../components/misc';
 import { useClock } from '../live/useClock';
@@ -8,7 +8,9 @@ import { duration } from '../../lib/format';
 export function ProfileTabs({ puuid }: { puuid: string }) {
   const tab = useUi((s) => s.tab);
   const setTab = useUi((s) => s.setTab);
-  const { data: live } = useLiveGame(puuid);
+  const { data: profile } = useProfile(puuid);
+  // Чужой профиль проверяем на игру по кнопке — вкладкой «Текущая игра», а не при каждом открытии профиля.
+  const { data: live } = useLiveGame(puuid, profile?.account.isOwn === true || tab === 'live');
   // Полоска под активной вкладкой переезжает плавно, а не перескакивает.
   const [ref, box] = useIndicator<HTMLDivElement>(tab);
 

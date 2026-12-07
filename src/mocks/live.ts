@@ -1,10 +1,24 @@
-// Лайв-игра и имитация постепенной загрузки «последних 20 игр» (на этапе 4 — sync/live.rs).
-import type { LiveFormEvent, LiveFormsStateDto, LiveGameDto, LiveParticipantDto, Position, RecentGameDto, TeamId } from '../lib/types';
+// Лайв-игра и имитация постепенной загрузки: ранги игроков (`live-player`) и «последние 10 игр» (`live-form`).
+// Повторяет поведение бэкенда (src-tauri/src/sync/live.rs).
+import type {
+  LiveFormEvent,
+  LiveFormsStateDto,
+  LiveFormsStatus,
+  LiveGameDto,
+  LiveParticipantDto,
+  LivePlayerEvent,
+  Position,
+  RecentGameDto,
+  TeamId,
+} from '../lib/types';
 import { POSITIONS, ROLE_POOLS, rollRunes, rollSpells } from './champions';
 import { makeOther, seedFromIdentity, identityByPuuid, type PlayerSeed } from './players';
 import { Rng } from './rng';
 
 const gameCache = new Map<string, LiveGameDto>();
+
+/** Сколько последних игр в полоске (как FORM_GAMES в sync/live.rs). */
+export const FORM_GAMES = 10;
 
 export function buildLiveGame(seed: PlayerSeed): LiveGameDto {
   const cached = gameCache.get(seed.puuid);
@@ -62,18 +76,41 @@ export function buildLiveGame(seed: PlayerSeed): LiveGameDto {
   return game;
 }
 
+const enriched = new Set<string>();
+
 /**
- * Порядок загрузки истории игроков:
+ * Как отдаёт игру бэкенд: при первом показе ранги и уровни чужих игроков ещё грузятся (`rankStatus: 'loading'`),
+ * затем по одному приходят события `live-player`. Вызывать после «сетевой» задержки, когда UI сразу получит ответ.
+ */
+export function liveGameView(seed: PlayerSeed): LiveGameDto {
+  const game = buildLiveGame(seed);
+  if (enriched.has(game.gameId)) return game;
+  enriched.add(game.gameId);
+  const others = game.participants.filter((p) => p.puuid !== game.subjectPuuid);
+  others.forEach((p, i) =>
+    setTimeout(() => emitPlayer({ gameId: game.gameId, puuid: p.puuid, rank: p.rank, summonerLevel: p.summonerLevel, rankStatus: null }), 450 + i * 120),
+  );
+  return {
+    ...game,
+    participants: game.participants.map((p) => (p.puuid === game.subjectPuuid ? p : { ...p, rank: null, summonerLevel: null, rankStatus: 'loading' as const })),
+  };
+}
+
+const ROLE_ORDER: (Position | null)[] = ['TOP', 'JUNGLE', 'MIDDLE', 'BOTTOM', 'UTILITY', null];
+const byRole = (a: LiveParticipantDto, b: LiveParticipantDto) => ROLE_ORDER.indexOf(a.position) - ROLE_ORDER.indexOf(b.position);
+
+/**
+ * Порядок загрузки истории игроков (как load_order в sync/live.rs):
  * - я ADC: мой саппорт → вражеский ADC → вражеский саппорт → остальные союзники → враги;
  * - другая роль: мой оппонент по линии → союзники → враги;
  * - роль неизвестна: союзники → враги.
- * Свою историю не качаем: она уже в локальной базе.
+ * Внутри «остальных» — сверху вниз по ролям. Свою историю не качаем: она уже в локальной базе.
  */
 export function liveLoadOrder(game: LiveGameDto): string[] {
   const me = game.participants.find((p) => p.puuid === game.subjectPuuid);
   if (!me) return game.participants.map((p) => p.puuid);
-  const allies = game.participants.filter((p) => p.teamId === me.teamId && p.puuid !== me.puuid);
-  const enemies = game.participants.filter((p) => p.teamId !== me.teamId);
+  const allies = game.participants.filter((p) => p.teamId === me.teamId && p.puuid !== me.puuid).sort(byRole);
+  const enemies = game.participants.filter((p) => p.teamId !== me.teamId).sort(byRole);
   const at = (list: LiveParticipantDto[], pos: Position) => list.find((p) => p.position === pos);
   let head: (LiveParticipantDto | undefined)[] = [];
   if (me.position === 'BOTTOM') head = [at(allies, 'UTILITY'), at(enemies, 'BOTTOM'), at(enemies, 'UTILITY')];
@@ -88,7 +125,7 @@ function recentGamesFor(game: LiveGameDto, p: LiveParticipantDto, subjectRecent:
   const rng = new Rng(`form:${game.gameId}:${p.puuid}`);
   const pool = ROLE_POOLS[p.position ?? 'MIDDLE'];
   const wr = rng.range(0.3, 0.75);
-  return Array.from({ length: 20 }, (_, i) => ({
+  return Array.from({ length: FORM_GAMES }, (_, i) => ({
     matchId: `${p.puuid}-${i}`,
     championId: rng.chance(0.45) ? p.championId : rng.pick(pool),
     win: rng.chance(wr),
@@ -104,14 +141,30 @@ interface Run {
 
 const runs = new Map<string, Run>();
 const listeners = new Set<(e: LiveFormEvent) => void>();
+const playerListeners = new Set<(e: LivePlayerEvent) => void>();
+const statusListeners = new Set<(e: { gameId: string; status: LiveFormsStatus }) => void>();
 
 export function onLiveForm(cb: (e: LiveFormEvent) => void): () => void {
   listeners.add(cb);
   return () => listeners.delete(cb);
 }
 
+export function onLivePlayer(cb: (e: LivePlayerEvent) => void): () => void {
+  playerListeners.add(cb);
+  return () => playerListeners.delete(cb);
+}
+
+export function onLiveFormsStatus(cb: (e: { gameId: string; status: LiveFormsStatus }) => void): () => void {
+  statusListeners.add(cb);
+  return () => statusListeners.delete(cb);
+}
+
 function emit(e: LiveFormEvent) {
   for (const cb of listeners) cb(e);
+}
+
+function emitPlayer(e: LivePlayerEvent) {
+  for (const cb of playerListeners) cb(e);
 }
 
 export function liveFormsState(game: LiveGameDto, subjectRecent: RecentGameDto[]): LiveFormsStateDto {
@@ -120,7 +173,7 @@ export function liveFormsState(game: LiveGameDto, subjectRecent: RecentGameDto[]
     run = startRun(game, subjectRecent);
     runs.set(game.gameId, run);
   }
-  return { ...run.state, loaded: { ...run.state.loaded } };
+  return { ...run.state, loaded: { ...run.state.loaded }, failed: [] };
 }
 
 export function restartLiveForms(game: LiveGameDto, subjectRecent: RecentGameDto[]) {
@@ -132,22 +185,24 @@ export function restartLiveForms(game: LiveGameDto, subjectRecent: RecentGameDto
 function startRun(game: LiveGameDto, subjectRecent: RecentGameDto[]): Run {
   const order = liveLoadOrder(game);
   const me = game.participants.find((p) => p.puuid === game.subjectPuuid);
-  const run: Run = { state: { gameId: game.gameId, order, loaded: {} }, timer: null };
+  const run: Run = { state: { gameId: game.gameId, order, loaded: {}, status: 'running' }, timer: null };
   // Своя история — из кэша, сразу.
-  if (me) run.state.loaded[me.puuid] = subjectRecent;
+  if (me) run.state.loaded[me.puuid] = subjectRecent.slice(0, FORM_GAMES);
   const rng = new Rng(`timing:${game.gameId}:${Date.now()}`);
   let i = 0;
   const step = () => {
     const puuid = order[i++];
     if (!puuid) {
       run.timer = null;
+      run.state.status = 'done';
+      for (const cb of statusListeners) cb({ gameId: game.gameId, status: 'done' });
       return;
     }
     const p = game.participants.find((x) => x.puuid === puuid)!;
     const games = recentGamesFor(game, p, subjectRecent);
     run.state.loaded[puuid] = games;
     emit({ gameId: game.gameId, puuid, games, fromCache: false });
-    // В макете ускорено. С ключом 100 запросов / 2 мин один игрок (1 список + 20 матчей) — около 25 с.
+    // В макете ускорено. С ключом 100 запросов / 2 мин один игрок (1 список + до 10 матчей) — около 13 с.
     run.timer = setTimeout(step, rng.int(650, 1250));
   };
   run.timer = setTimeout(step, 900);

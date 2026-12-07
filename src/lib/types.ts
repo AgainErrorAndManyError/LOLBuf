@@ -215,12 +215,16 @@ export interface RecentSummaryDto {
 }
 
 export interface LiveParticipantDto {
+  /** `bot-N` — бот, `hidden-N` — игрок скрыл себя в спектаторе (нет PUUID, вместо ника — имя чемпиона). */
   puuid: string;
   riotIdGameName: string;
   riotIdTagline: string;
   championId: number;
   teamId: TeamId;
-  /** Союзники — из выбора чемпионов LCU, враги — по Каре и таблице ролей. null — определить не удалось. */
+  /**
+   * Эвристика бэкенда для обеих команд: Кара → лес, таблица основных ролей чемпионов, спеллы, по одному на роль.
+   * Позиции из внешнего источника (этап 4: LCU, `assignedPosition` союзников) закрепляются поверх. null — не определилась.
+   */
   position: Position | null;
   spells: [number, number];
   keystone: number;
@@ -228,8 +232,13 @@ export interface LiveParticipantDto {
   subStyle: number;
   runes: RunePageDto;
   rank: LeagueEntryDto | null;
-  /** Уровень аккаунта. В Spectator-V5 его нет — берётся из Summoner-V4 by-puuid (кэш). null — неизвестен (этап 2). */
+  /** Уровень аккаунта. В Spectator-V5 его нет — берётся из Summoner-V4 by-puuid (кэш сутки). null — неизвестен. */
   summonerLevel: number | null;
+  /**
+   * 'loading' — ранг (league-v4) и уровень ещё догружаются, придёт событие `live-player`; `rank` пока из старого кэша.
+   * 'failed' — не загрузились. Поля нет — данные готовы.
+   */
+  rankStatus?: 'loading' | 'failed';
 }
 
 export interface LiveGameDto {
@@ -248,25 +257,53 @@ export interface RecentGameDto {
   win: boolean;
 }
 
-/** Событие `live-form`: бэкенд догрузил последние 20 игр одного игрока. */
+/** Событие `live-form`: бэкенд догрузил последние 10 игр одного игрока (свежие первыми). */
 export interface LiveFormEvent {
   gameId: string;
   puuid: string;
   games: RecentGameDto[];
+  /** Все матчи уже были в локальной базе — запросов к Match-V5 за ними не было. */
   fromCache: boolean;
+  /** Историю игрока загрузить не удалось. */
+  failed?: boolean;
 }
+
+/** running — грузится; paused — открыта другая игра или ключ не принят; done — всё загружено; cancelled — игра закончилась. */
+export type LiveFormsStatus = 'running' | 'paused' | 'done' | 'cancelled';
 
 export interface LiveFormsStateDto {
   gameId: string;
   /** Порядок загрузки, который выбрал бэкенд. */
   order: string[];
   loaded: Record<string, RecentGameDto[]>;
+  /** Историю этих игроков загрузить не удалось. */
+  failed?: string[];
+  status?: LiveFormsStatus;
+}
+
+/** Событие `live-player`: догружены ранг и уровень одного игрока лайв-игры. */
+export interface LivePlayerEvent {
+  gameId: string;
+  puuid: string;
+  rank: LeagueEntryDto | null;
+  summonerLevel: number | null;
+  rankStatus: 'failed' | null;
+}
+
+/** Событие `rate-limited`: Riot ответил 429, запросы ждут Retry-After. */
+export interface RateLimitedEvent {
+  retryAfterSecs: number;
+  /** application — лимит ключа, method — лимит метода API, service — перегрузка сервиса Riot. */
+  scope: 'application' | 'method' | 'service';
 }
 
 export type KeyStatus = 'ok' | 'expired';
+/** missing — в .env нет ключа; unauthorized — 401; forbidden — 403 (истёк или недействителен). */
+export type KeyProblem = 'missing' | 'unauthorized' | 'forbidden';
 
 export interface ApiStatusDto {
   keyStatus: KeyStatus;
+  reason?: KeyProblem | null;
 }
 
 export interface StaticDataDto {

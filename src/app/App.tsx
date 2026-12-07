@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { getApiStatus, onApiStatus, selectAccount } from '../lib/api';
 import { AccountBar } from '../features/accounts/AccountBar';
 import { LiveView } from '../features/live/LiveGame';
-import { KeyBanner } from '../features/profile/KeyBanner';
+import { ApiBanner } from '../features/profile/KeyBanner';
 import { ProfileHeader } from '../features/profile/ProfileHeader';
 import { ProfileTabs } from '../features/profile/ProfileTabs';
 import { StatsView } from '../features/profile/StatsView';
@@ -41,7 +41,7 @@ export function App() {
       <ScrollContext.Provider value={scrollEl}>
         <main id="main-scroll" ref={setScrollEl} className="relative min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
           <div>
-            <KeyBanner />
+            <ApiBanner />
             <div className="mx-auto max-w-[1440px] px-4 pb-8">
               {!puuid && accounts?.length === 0 && <Welcome />}
               {puuid && (

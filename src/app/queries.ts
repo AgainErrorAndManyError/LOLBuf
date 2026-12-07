@@ -1,7 +1,7 @@
 import { keepPreviousData, QueryClient, useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import * as api from '../lib/api';
-import type { ChampionQueueGroup, LiveFormsStateDto, LiveGameDto, QueueFilter, RankedQueue } from '../lib/types';
+import type { ChampionQueueGroup, LiveFormsStateDto, LiveGameDto, LivePlayerEvent, QueueFilter, RankedQueue } from '../lib/types';
 import { useUi } from './store';
 
 export const queryClient = new QueryClient({
@@ -49,47 +49,111 @@ export const useMatchDetails = (matchId: string) =>
 export const useRanks = (key: string, puuids: string[] | undefined) =>
   useQuery({ queryKey: ['ranks', key], queryFn: () => api.getRanks(puuids!), enabled: !!puuids });
 
-export const useLiveGame = (puuid: string | null) =>
-  useQuery({ queryKey: ['live', puuid], queryFn: () => api.getLiveGame(puuid!), enabled: !!puuid });
+/**
+ * Текущая игра игрока (Spectator-V5, кэш бэкенда 60 с). `enabled: false` — не спрашивать Riot, только показать то,
+ * что уже есть в кэше запросов: чужой профиль проверяется по кнопке (вкладка «Текущая игра»), а не при открытии.
+ */
+export const useLiveGame = (puuid: string | null, enabled = true) =>
+  useQuery({ queryKey: ['live', puuid], queryFn: () => api.getLiveGame(puuid!), enabled: !!puuid && enabled });
 
-/** Состояние «последних 20 игр» в лайв-игре: снимок + догрузка по событиям. */
+/** Кнопка «Проверить»: спросить Riot сейчас, мимо 60-секундного кэша бэкенда, и положить ответ в запрос `['live', puuid]`. */
+export function useLiveCheck(puuid: string) {
+  const [checking, setChecking] = useState(false);
+  const check = async () => {
+    setChecking(true);
+    try {
+      queryClient.setQueryData(['live', puuid], await api.getLiveGame(puuid, true));
+    } catch {
+      // Ошибку ключа или лимита покажет баннер; прежний ответ остаётся на экране.
+    } finally {
+      setChecking(false);
+    }
+  };
+  return { check, checking };
+}
+
+/**
+ * Полоски «последние 10 игр» в лайв-игре: снимок состояния + догрузка по событиям `live-form`.
+ * Перезапрашивается только при смене игры или субъекта: ранги, пришедшие событием, меняют объект игры, но не загрузку.
+ */
 export function useLiveForms(game: LiveGameDto | null | undefined, epoch: number): LiveFormsStateDto | null {
   const [state, setState] = useState<LiveFormsStateDto | null>(null);
+  const gameRef = useRef(game);
+  gameRef.current = game;
+  const gameId = game?.gameId ?? null;
+  const subject = game?.subjectPuuid ?? null;
   useEffect(() => {
-    if (!game) {
+    const g = gameRef.current;
+    if (!g || !gameId) {
       setState(null);
       return;
     }
     let alive = true;
     setState(null);
-    const off = api.onLiveForm((e) => {
-      if (e.gameId !== game.gameId) return;
-      setState((s) => (s ? { ...s, loaded: { ...s.loaded, [e.puuid]: e.games } } : s));
+    const offForm = api.onLiveForm((e) => {
+      if (e.gameId !== gameId) return;
+      setState((s) => {
+        if (!s) return s;
+        if (e.failed) return { ...s, failed: [...(s.failed ?? []).filter((p) => p !== e.puuid), e.puuid] };
+        return { ...s, loaded: { ...s.loaded, [e.puuid]: e.games } };
+      });
     });
-    api.getLiveForms(game).then((s) => {
-      if (alive) setState((prev) => (prev ? { ...s, loaded: { ...s.loaded, ...prev.loaded } } : s));
+    const offStatus = api.onLiveFormsStatus((e) => {
+      if (e.gameId === gameId) setState((s) => (s ? { ...s, status: e.status } : s));
     });
+    api.getLiveForms(g).then(
+      (s) => {
+        if (alive) setState((prev) => (prev ? { ...s, loaded: { ...s.loaded, ...prev.loaded } } : s));
+      },
+      () => {},
+    );
     return () => {
       alive = false;
-      off();
+      offForm();
+      offStatus();
     };
-  }, [game, epoch]);
+  }, [gameId, subject, epoch]);
   return state;
+}
+
+/** Ранг и уровень игрока догружены: поправить его во всех открытых лайв-играх (свой профиль и чужие). */
+function patchLivePlayer(e: LivePlayerEvent) {
+  queryClient.setQueriesData<LiveGameDto | null>({ queryKey: ['live'] }, (g) => {
+    if (!g || g.gameId !== e.gameId) return g;
+    return {
+      ...g,
+      participants: g.participants.map((p) =>
+        p.puuid === e.puuid ? { ...p, rank: e.rank, summonerLevel: e.summonerLevel ?? p.summonerLevel, rankStatus: e.rankStatus ?? undefined } : p,
+      ),
+    };
+  });
 }
 
 /** Ключи запросов, которые зависят от данных игрока в базе. */
 const PLAYER_KEYS = ['profile', 'matches', 'recent', 'season', 'playstyle', 'lp'];
 
 /**
- * События бэкенда (только в Tauri):
+ * События бэкенда (в браузере-макете приходят только `live-player`):
  * - `profile-updated` — перечитать запросы игрока (синк, докачка сезона, конец игры);
  * - `live-status` — свежий ответ spectator: перечитать «Текущую игру» (из кэша бэкенда, без запроса к Riot);
- * - `game-started` — игра выбранного своего аккаунта началась: открыть вкладку «Текущая игра»;
- * - `account-rebound` — PUUID игрока сменился после смены ключа: заменить его в UI и перечитать всё.
+ * - `live-player` — ранг и уровень игрока лайв-игры догружены: поправить строку без перезапроса;
+ * - `game-started` — игра выбранного своего аккаунта началась: открыть его вкладку «Текущая игра»;
+ * - `account-rebound` — PUUID игрока сменился после смены ключа: заменить его в UI и перечитать всё;
+ * - `api-status` ok после отказа ключа — перечитать лайв-игры: загрузка полосок, вставшая на паузу, продолжится.
  */
 export function useBackendEvents() {
   useEffect(() => {
+    let keyStatus = useUi.getState().keyStatus;
     const offs = [
+      api.onLivePlayer(patchLivePlayer),
+      api.onApiStatus(({ keyStatus: next }) => {
+        if (keyStatus === 'expired' && next === 'ok') {
+          queryClient.invalidateQueries({ queryKey: ['live'] });
+          // Загрузка полосок встала на паузу из-за ключа — открытая игра запросит её снова и она продолжится.
+          useUi.getState().bumpLiveEpoch();
+        }
+        keyStatus = next;
+      }),
       api.onProfileUpdated(({ puuid }) => {
         for (const k of PLAYER_KEYS) queryClient.invalidateQueries({ queryKey: [k, puuid] });
         queryClient.invalidateQueries({ queryKey: ['accounts'] });
@@ -100,8 +164,13 @@ export function useBackendEvents() {
         queryClient.invalidateQueries();
       }),
       api.onGameStarted(({ puuid }) => {
+        // Опрос spectator идёт по выбранному своему аккаунту: его игра началась — показать её, даже если открыт чужой профиль.
         const ui = useUi.getState();
-        if (!ui.viewingForeign && ui.selectedPuuid === puuid) ui.setTab('live');
+        if (ui.selectedPuuid !== puuid) return;
+        queryClient.invalidateQueries({ queryKey: ['live', puuid] });
+        if (ui.viewingForeign) ui.closeForeign();
+        ui.setTab('live');
+        document.getElementById('main-scroll')?.scrollTo({ top: 0 });
       }),
     ];
     return () => offs.forEach((off) => off());

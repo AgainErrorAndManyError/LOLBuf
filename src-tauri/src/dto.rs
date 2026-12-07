@@ -257,8 +257,11 @@ pub struct LiveParticipantDto {
     pub sub_style: i64,
     pub runes: RunePageDto,
     pub rank: Option<LeagueEntryDto>,
-    /// None — уровень неизвестен (Summoner-V4 по каждому игроку лайв-игры — этап 3).
+    /// Уровень аккаунта (summoner-v4, кэш в accounts). None — неизвестен.
     pub summoner_level: Option<i64>,
+    /// "loading" — ранг и уровень догружаются (придёт `live-player`), "failed" — не загрузились. Нет поля — готово.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rank_status: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -285,6 +288,8 @@ pub struct LiveGameDto {
 pub struct LiveGameRef {
     pub game_id: String,
     pub subject_puuid: String,
+    #[serde(default)]
+    pub queue_id: i32,
     pub participants: Vec<LiveParticipantRef>,
 }
 
@@ -292,6 +297,11 @@ pub struct LiveGameRef {
 #[serde(rename_all = "camelCase")]
 pub struct LiveParticipantRef {
     pub puuid: String,
+    #[serde(default)]
+    pub team_id: i32,
+    /// Роль, которую бэкенд сам отдал в LiveGameDto (эвристика или внешний источник).
+    #[serde(default)]
+    pub position: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -308,12 +318,37 @@ pub struct LiveFormsStateDto {
     pub game_id: String,
     pub order: Vec<String>,
     pub loaded: HashMap<String, Vec<RecentGameDto>>,
+    /// Историю этих игроков загрузить не удалось.
+    pub failed: Vec<String>,
+    pub status: RunStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RunStatus {
+    /// Грузится (или ждёт очереди к лимиту).
+    Running,
+    /// На паузе: открыта другая игра или ключ не принят.
+    Paused,
+    /// Все полоски загружены.
+    Done,
+    /// Игра закончилась (spectator 404) — загрузка остановлена.
+    Cancelled,
+}
+
+impl RunStatus {
+    pub fn finished(self) -> bool {
+        matches!(self, RunStatus::Done | RunStatus::Cancelled)
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApiStatusDto {
     pub key_status: &'static str,
+    /// Почему ключ не работает: "missing" — в .env нет ключа, "unauthorized" — 401, "forbidden" — 403.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<&'static str>,
 }
 
 // ——— Справочник Data Dragon ———

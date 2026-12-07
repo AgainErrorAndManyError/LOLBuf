@@ -33,4 +33,12 @@ pub mod names {
     pub const LIVE_STATUS: &str = "live-status";
     /// `{ from, to }` — ключ Riot из другого проекта: PUUID игрока сменился, UI заменяет старый на новый.
     pub const ACCOUNT_REBOUND: &str = "account-rebound";
+    /// `{ gameId, puuid, rank, summonerLevel, rankStatus }` — догружены ранг и уровень игрока лайв-игры.
+    pub const LIVE_PLAYER: &str = "live-player";
+    /// `{ gameId, puuid, games, fromCache, failed }` — полоска «последние 10 игр» одного игрока.
+    pub const LIVE_FORM: &str = "live-form";
+    /// `{ gameId, status }` — загрузка полосок: running | paused | done | cancelled (игра закончилась).
+    pub const LIVE_FORMS_STATUS: &str = "live-forms-status";
+    /// `{ retryAfterSecs, scope }` — Riot ответил 429: запросы ждут Retry-After (scope: application | method | service).
+    pub const RATE_LIMITED: &str = "rate-limited";
 }

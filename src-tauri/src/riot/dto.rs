@@ -197,6 +197,12 @@ pub struct CurrentGame {
     pub game_id: i64,
     #[serde(default)]
     pub platform_id: String,
+    /// 11 — Ущелье призывателей, 12 — Воющая бездна (ARAM), 30 — Арена. 0 — не пришло.
+    #[serde(default)]
+    pub map_id: i64,
+    /// CLASSIC, ARAM, CHERRY…
+    #[serde(default)]
+    pub game_mode: String,
     #[serde(default)]
     pub game_queue_config_id: Option<i32>,
     /// unix ms; 0, пока игра грузится.
@@ -227,6 +233,20 @@ pub struct SpectatorPerks {
     pub perk_ids: Vec<i64>,
     pub perk_style: i64,
     pub perk_sub_style: i64,
+}
+
+/// League-V4: лига целиком (Challenger / Grandmaster) — список игроков с PUUID.
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LeagueList {
+    pub entries: Vec<LeagueListEntry>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LeagueListEntry {
+    pub puuid: String,
+    pub league_points: i32,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
