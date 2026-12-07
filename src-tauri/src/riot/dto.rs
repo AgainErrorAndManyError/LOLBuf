@@ -40,6 +40,19 @@ pub struct LeagueEntry {
     pub losses: i32,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChampionMastery {
+    pub champion_id: i32,
+    #[serde(default)]
+    pub champion_level: i32,
+    #[serde(default)]
+    pub champion_points: i64,
+    /// unix ms
+    #[serde(default)]
+    pub last_play_time: i64,
+}
+
 // ——— Match-V5 ———
 
 #[derive(Debug, Clone, Deserialize)]

@@ -6,8 +6,7 @@ import { RoleIcon } from '../../components/RoleIcon';
 import { cx } from '../../lib/cx';
 import { dec1, pct, plural } from '../../lib/format';
 import { championName, POSITION_RU } from '../../lib/staticData';
-import type { ReactNode } from 'react';
-import type { Position, QueueFilter, RecentSummaryDto } from '../../lib/types';
+import type { Position, RecentSummaryDto } from '../../lib/types';
 
 const ORDER: Position[] = ['TOP', 'JUNGLE', 'MIDDLE', 'BOTTOM', 'UTILITY'];
 
@@ -19,13 +18,19 @@ export function RecentSummary({ puuid }: { puuid: string }) {
   return (
     <section
       aria-label={`Сводка за ${data.games} игр`}
-      // Сетка одна на все фильтры: колонки фиксированной ширины, колонка LP есть всегда — блок не прыгает при переключении очереди.
-      className={cx('panel grid grid-cols-[264px_minmax(0,1fr)_auto_148px] items-center gap-x-6 px-5 py-4 transition-opacity', isPlaceholderData && 'opacity-60')}
+      // Порядок: сводка → чемпионы → итог LP → роли. Колонка LP только когда итог известен (без прочерка);
+      // без неё роли остаются у правого края, сужается лишь колонка чемпионов.
+      className={cx(
+        'panel grid items-center',
+        data.lpNet != null ? 'grid-cols-[264px_minmax(0,1fr)_148px_auto]' : 'grid-cols-[264px_minmax(0,1fr)_auto]',
+        'gap-x-6 px-5 py-4 transition-opacity',
+        isPlaceholderData && 'opacity-60',
+      )}
     >
       <Overview s={data} />
       <TopChampions s={data} />
+      {data.lpNet != null && <LpNet s={data} net={data.lpNet} />}
       <Roles s={data} />
-      <LpNet s={data} filter={filter} />
     </section>
   );
 }
@@ -52,41 +57,28 @@ function Overview({ s }: { s: RecentSummaryDto }) {
 }
 
 /**
- * Итог LP справа. Riot не отдаёт LP за игру — приложение считает его по рангу до и после каждой игры,
+ * Итог LP между чемпионами и ролями. Riot не отдаёт LP за игру — приложение считает его по рангу до и после каждой игры,
  * поэтому он известен только для игр после добавления аккаунта: «за последние 9 игр», а не за все 20.
- * Колонка есть при любом фильтре; где итога нет — прочерк и короткое объяснение.
+ * Показывается только когда итог есть.
  */
-function LpNet({ s, filter }: { s: RecentSummaryDto; filter: QueueFilter }) {
+function LpNet({ s, net }: { s: RecentSummaryDto; net: number }) {
   const games = (n: number) => `${n} ${plural(n, ['игру', 'игры', 'игр'])}`;
-  const net = s.lpNet;
-  let value: ReactNode;
-  let caption: string;
-  let hint: string;
-  if (net != null) {
-    value = (
-      <span className={net > 0 ? 'text-win' : net < 0 ? 'text-loss' : 'text-ink-2'}>
-        {net > 0 ? '+' : net < 0 ? '−' : ''}
-        {Math.abs(net)} <span className="text-base font-semibold">LP</span>
-      </span>
-    );
-    caption = s.lpGames === s.games ? `за ${games(s.games)}` : s.lpGames === 1 ? 'за последнюю игру' : `за последние ${games(s.lpGames)}`;
-    hint =
-      s.lpGames === s.games
-        ? 'Сумма изменений LP за эти игры.'
-        : `Сумма изменений LP за последние ${games(s.lpGames)}. Для более старых LP неизвестен: Riot не отдаёт LP за игру, приложение считает его по рангу до и после игры с момента добавления аккаунта.`;
-  } else {
-    // Жирный прочерк на месте LP. «Все» и «Обычные» — без подписи: LP по ним не считается.
-    value = <span className="text-ink-3">—</span>;
-    const mixed = filter === 'all' || filter === 'normal';
-    caption = mixed ? '' : 'LP пока неизвестен';
-    hint = mixed
-      ? 'Итог LP считается отдельно для Соло/Дуо и Флекса.'
-      : 'LP считается с момента добавления аккаунта: итог появится после следующей ранговой игры.';
-  }
+  const caption = s.lpGames === s.games ? `за ${games(s.games)}` : s.lpGames === 1 ? 'за последнюю игру' : `за последние ${games(s.lpGames)}`;
+  const hint =
+    s.lpGames === s.games
+      ? 'Сумма изменений LP за эти игры.'
+      : `Сумма изменений LP за последние ${games(s.lpGames)}. Для более старых LP неизвестен: Riot не отдаёт LP за игру, приложение считает его по рангу до и после игры с момента добавления аккаунта.`;
   return (
-    <div className="border-l border-line-soft pl-6 text-right" title={hint}>
-      <div className="text-2xl font-bold whitespace-nowrap">{value}</div>
-      {caption && <div className="text-xs text-ink-3">{caption}</div>}
+    <div className="self-stretch border-x border-line-soft px-6 text-center" title={hint}>
+      <div className="flex h-full flex-col items-center justify-center">
+        <div className="text-2xl font-bold whitespace-nowrap">
+          <span className={net > 0 ? 'text-win' : net < 0 ? 'text-loss' : 'text-ink-2'}>
+            {net > 0 ? '+' : net < 0 ? '−' : ''}
+            {Math.abs(net)} <span className="text-base font-semibold">LP</span>
+          </span>
+        </div>
+        <div className="text-xs text-ink-3">{caption}</div>
+      </div>
     </div>
   );
 }
@@ -114,7 +106,8 @@ function Donut({ wins, losses }: { wins: number; losses: number }) {
 
 function TopChampions({ s }: { s: RecentSummaryDto }) {
   return (
-    <div className="min-w-0 pl-5">
+    // По центру своей колонки, а не впритык к сводке слева.
+    <div className="min-w-0 justify-self-center">
       <h3 className="mb-2 text-xs text-ink-3">Чемпионы в этих играх</h3>
       {/* Имя — до 112 px, винрейт и счёт сразу за ним, а не у правого края колонки. Три строки всегда: высота не меняется. */}
       <ul className="grid min-h-[88px] grid-cols-[24px_minmax(0,112px)_44px_auto] content-start items-center justify-start gap-x-3 gap-y-2">
@@ -151,7 +144,7 @@ function Roles({ s }: { s: RecentSummaryDto }) {
           return (
             <li key={p} className="flex flex-col items-center gap-1.5" title={`${POSITION_RU[p]}: ${n} ${plural(n, ['игра', 'игры', 'игр'])}`}>
               <span className="relative flex h-14 w-2.5 items-end overflow-hidden rounded-full bg-ground">
-                <span className={cx('block w-full rounded-full', n === max ? 'bg-ink' : 'bg-ink-3')} style={{ height: `${(n / s.games) * 100}%` }} />
+                <span className={cx('block w-full rounded-full transition-[height] duration-300 ease-[cubic-bezier(0.25,1,0.5,1)]', n === max ? 'bg-ink' : 'bg-ink-3')} style={{ height: `${(n / s.games) * 100}%` }} />
               </span>
               <RoleIcon position={p} size={16} className={n ? 'text-ink-2' : 'text-ink-4'} />
             </li>

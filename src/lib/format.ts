@@ -66,7 +66,7 @@ export const QUEUE_RU: Record<QueueId, string> = {
   440: 'Флекс',
   400: 'Обычная',
   490: 'Быстрая игра',
-  480: 'Swiftplay',
+  480: 'Быстрая игра',
 };
 
 export const FILTER_RU: Record<QueueFilter, string> = {

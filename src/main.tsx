@@ -6,6 +6,9 @@ import { createRoot } from 'react-dom/client';
 import { App } from './app/App';
 import { queryClient } from './app/queries';
 import { initStaticData } from './lib/staticData';
+import { applySavedTheme } from './lib/themes';
+
+applySavedTheme();
 
 initStaticData().then(() => {
   createRoot(document.getElementById('root')!).render(

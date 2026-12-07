@@ -1,5 +1,5 @@
 ﻿import { useVirtualizer } from '@tanstack/react-virtual';
-import { useLayoutEffect, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { LoaderCircle } from 'lucide-react';
 import { MATCH_PAGE, useMatches } from '../../app/queries';
 import { useScrollElement } from '../../app/scroll';
@@ -16,6 +16,10 @@ export function MatchList({ puuid }: { puuid: string }) {
   const scrollEl = useScrollElement();
   const [listEl, setListEl] = useState<HTMLDivElement | null>(null);
   const [margin, setMargin] = useState(0);
+  // Очередь, чьи матчи сейчас на экране. Пока новые грузятся, видна прежняя лента (полупрозрачной);
+  // когда пришли — лента появляется заново с анимацией (ключ ниже).
+  const shownFilter = useRef(filter);
+  if (!isPlaceholderData) shownFilter.current = filter;
 
   // Смещение ленты внутри прокручиваемой области: меняется, когда догружается сводка сверху.
   useLayoutEffect(() => {
@@ -73,7 +77,7 @@ export function MatchList({ puuid }: { puuid: string }) {
       {/* scrollMargin меряется от этого блока, поэтому заголовки колонок — снаружи него */}
       <div ref={setListEl}>
       <h2 className="sr-only">История матчей</h2>
-      <div style={{ height: v.getTotalSize(), position: 'relative' }}>
+      <div key={shownFilter.current} className="animate-rise" style={{ height: v.getTotalSize(), position: 'relative' }}>
         {v.getVirtualItems().map((row) => (
           <div
             key={row.key}

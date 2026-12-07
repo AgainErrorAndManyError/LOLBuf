@@ -1,15 +1,15 @@
-import { useQueryClient } from '@tanstack/react-query';
 import { Search, Settings, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useAccounts, useLiveGame } from '../../app/queries';
 import { toForeignRef, useUi } from '../../app/store';
+import { useIndicator } from '../../components/misc';
 import { Modal, Popover, Tip } from '../../components/overlay';
-import { addAccount } from '../../lib/api';
 import { cx } from '../../lib/cx';
 import { profileIcon } from '../../lib/staticData';
 import type { AccountDto } from '../../lib/types';
 import { RiotIdForm } from './RiotIdForm';
 import { SettingsPanel } from './SettingsPanel';
+import { useAddOwnAccount } from './useAddOwnAccount';
 
 /**
  * Верхняя полоса, как в клиенте Dota: свои аккаунты вкладками (переключение в один клик),
@@ -18,21 +18,33 @@ import { SettingsPanel } from './SettingsPanel';
  */
 export function AccountBar() {
   const { data: accounts } = useAccounts();
-  const { selectedPuuid, viewingForeign, foreign, selectOwn, closeForeign, openForeign } = useUi();
+  const { selectedPuuid, viewingForeign, foreign, selectOwn, clearOwn, closeForeign, openForeign } = useUi();
   const [addOpen, setAddOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const searchBtn = useRef<HTMLButtonElement>(null);
   const settingsBtn = useRef<HTMLButtonElement>(null);
+  // Подложка активной вкладки переезжает между аккаунтами плавно.
+  const activeTab = viewingForeign ? (foreign?.puuid ?? '') : (selectedPuuid ?? '');
+  const [navRef, box] = useIndicator<HTMLElement>(activeTab);
 
-  // Первый запуск или выбранный аккаунт пропал — берём первый.
+  // Первый запуск или выбранный аккаунт пропал — берём первый. Своих не осталось — снимаем выбор (откроется приветствие).
   useEffect(() => {
-    if (accounts?.length && !accounts.some((a) => a.puuid === selectedPuuid)) selectOwn(accounts[0].puuid);
-  }, [accounts, selectedPuuid, selectOwn]);
+    if (!accounts || accounts.some((a) => a.puuid === selectedPuuid)) return;
+    if (accounts.length) selectOwn(accounts[0].puuid);
+    else if (selectedPuuid) clearOwn();
+  }, [accounts, selectedPuuid, selectOwn, clearOwn]);
 
   return (
     <header className="flex h-14 shrink-0 items-center gap-3 border-b border-line-soft bg-abyss px-3">
-      <nav aria-label="Аккаунты" className="flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none]">
+      <nav ref={navRef} aria-label="Аккаунты" className="relative flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none]">
+        {box && (
+          <span
+            aria-hidden
+            className="pointer-events-none absolute top-1/2 h-10 -translate-y-1/2 rounded-[8px] bg-raised ring-1 ring-brass/50 ring-inset transition-[left,width] duration-300 ease-[cubic-bezier(0.25,1,0.5,1)]"
+            style={{ left: box.left, width: box.width }}
+          />
+        )}
         {accounts?.map((a) => (
           <AccountTab key={a.puuid} account={a} active={!viewingForeign && a.puuid === selectedPuuid} onClick={() => selectOwn(a.puuid)} />
         ))}
@@ -82,7 +94,7 @@ export function AccountBar() {
 
       <AddAccountDialog open={addOpen} onClose={() => setAddOpen(false)} />
       <SearchPopover anchor={searchBtn.current} open={searchOpen} onClose={() => setSearchOpen(false)} />
-      <Popover anchor={settingsBtn.current} open={settingsOpen} onClose={() => setSettingsOpen(false)} label="Настройки" align="end" className="w-[340px]">
+      <Popover anchor={settingsBtn.current} open={settingsOpen} onClose={() => setSettingsOpen(false)} label="Настройки" align="end" stretch className="w-[372px]">
         <SettingsPanel
           onAddAccount={() => {
             setSettingsOpen(false);
@@ -111,10 +123,8 @@ function AccountTab({
   const riotId = `${account.gameName}#${account.tagLine}`;
   return (
     <div
-      className={cx(
-        'group flex h-10 shrink-0 items-center rounded-[8px] transition-colors',
-        active ? 'bg-raised ring-1 ring-brass/50 ring-inset' : 'hover:bg-panel',
-      )}
+      data-active={active}
+      className={cx('group relative flex h-10 shrink-0 items-center rounded-[8px] transition-colors duration-200', !active && 'hover:bg-panel')}
     >
       <button
         type="button"
@@ -127,7 +137,7 @@ function AccountTab({
           <img src={profileIcon(account.profileIconId)} alt="" className={cx('block size-7 rounded-full bg-raised', !account.isOwn && 'ring-1 ring-ink-4')} draggable={false} />
           {live && <span className="absolute -right-0.5 -bottom-0.5 size-3 rounded-full border-2 border-abyss bg-brass" title="Сейчас в игре" />}
         </span>
-        <span className={cx('text-sm font-medium whitespace-nowrap', active ? 'text-ink' : 'text-ink-2 group-hover:text-ink')}>
+        <span className={cx('text-sm font-medium whitespace-nowrap transition-colors duration-200', active ? 'text-ink' : 'text-ink-2 group-hover:text-ink')}>
           {account.gameName}
           <span className="font-normal text-ink-3">#{account.tagLine}</span>
         </span>
@@ -147,8 +157,7 @@ function AccountTab({
 }
 
 function AddAccountDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const qc = useQueryClient();
-  const selectOwn = useUi((s) => s.selectOwn);
+  const addOwn = useAddOwnAccount();
   return (
     <Modal open={open} onClose={onClose} title="Добавить свой аккаунт">
       <div className="p-5">
@@ -166,17 +175,7 @@ function AddAccountDialog({ open, onClose }: { open: boolean; onClose: () => voi
             </button>
           }
           onFound={async (a) => {
-            if (a.isOwn) {
-              selectOwn(a.puuid);
-              onClose();
-              return;
-            }
-            await addAccount(a.puuid);
-            await qc.invalidateQueries({ queryKey: ['accounts'] });
-            await qc.invalidateQueries({ queryKey: ['profile', a.puuid] });
-            const st = useUi.getState();
-            if (st.foreign?.puuid === a.puuid) st.closeForeign();
-            selectOwn(a.puuid);
+            await addOwn(a);
             onClose();
           }}
         />

@@ -12,9 +12,9 @@ import { useOpenProfile } from './useOpenProfile';
 // Заголовок и каждая строка — отдельные сетки, поэтому все колонки, кроме первой, фиксированной ширины:
 // с `auto` колонка предметов в заголовке узкая, а в строках широкая — и заголовки съезжают.
 // Узкая карточка: CS и золото уходят под KDA, предметы — в два ряда (4 × 20 px + зазоры = 89 px).
-// Широкая: 6 предметов × 22 px + зазоры + тринкет = 173 px.
+// Широкая: слот ботинок + 6 предметов + тринкет по 22 px, зазоры 3 px и два по 7 px = 205 px.
 const COLS =
-  'grid grid-cols-[minmax(0,1fr)_88px_120px_92px] items-center gap-x-4 @min-[760px]:grid-cols-[minmax(0,1fr)_84px_150px_72px_200px]';
+  'grid grid-cols-[minmax(0,1fr)_88px_120px_92px] items-center gap-x-4 @min-[760px]:grid-cols-[minmax(0,1fr)_84px_150px_72px_208px]';
 
 export default function MatchDetails({ matchId, subjectPuuid }: { matchId: string; subjectPuuid: string }) {
   const { data: m } = useMatchDetails(matchId);

@@ -26,6 +26,8 @@ interface UiState {
   liveEpoch: number;
 
   selectOwn: (puuid: string) => void;
+  /** Своих аккаунтов не осталось. */
+  clearOwn: () => void;
   openForeign: (ref: ForeignRef) => void;
   closeForeign: () => void;
   setTab: (tab: Tab) => void;
@@ -52,6 +54,7 @@ export const useUi = create<UiState>()(
       liveEpoch: 0,
 
       selectOwn: (puuid) => set({ selectedPuuid: puuid, viewingForeign: false, expanded: {} }),
+      clearOwn: () => set({ selectedPuuid: null, viewingForeign: false, tab: 'stats', expanded: {} }),
       openForeign: (ref) =>
         set((s) => ({
           foreign: ref,

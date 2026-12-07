@@ -5,7 +5,7 @@ import { ChampIcon, Inventory, Loadout } from '../../components/GameImg';
 import { TimeAgo } from '../../components/misc';
 import { RoleIcon } from '../../components/RoleIcon';
 import { cx } from '../../lib/cx';
-import { duration, num, QUEUE_RU } from '../../lib/format';
+import { duration, QUEUE_RU } from '../../lib/format';
 import type { MatchSummaryDto } from '../../lib/types';
 import { MatchDetailsSkeleton } from './MatchDetailsSkeleton';
 
@@ -13,14 +13,14 @@ import { MatchDetailsSkeleton } from './MatchDetailsSkeleton';
 const MatchDetails = lazy(() => import('./MatchDetails'));
 
 /**
- * Колонки ленты, как таблица истории в клиенте Dota: чемпион, ±LP, KDA, CS и золото, предметы, составы, режим.
+ * Колонки ленты, как таблица истории в клиенте Dota: чемпион, ±LP, KDA, длительность, предметы, составы, режим.
  * Ширины фиксированные (иначе строка заголовков не совпадёт с карточками), а свободное место делится
  * поровну между всеми колонками (justify-between) — без одной большой дыры перед режимом.
  * Числовые колонки и составы выровнены по центру, режим — по правому краю.
- * Узко (< 760 px): CS и золото под KDA, режим под LP, предметы сеткой 4 × 2, заголовков нет.
+ * Узко (< 760 px): длительность под KDA, режим под LP, предметы сеткой 4 × 2, заголовков нет.
  */
 const COLS =
-  'grid-cols-[104px_88px_minmax(0,1fr)_97px] @min-[760px]:grid-cols-[104px_68px_96px_64px_200px_108px] @min-[760px]:justify-between @min-[900px]:grid-cols-[104px_68px_96px_64px_200px_116px_108px]';
+  'grid-cols-[104px_88px_minmax(0,1fr)_97px] @min-[760px]:grid-cols-[104px_68px_96px_64px_208px_108px] @min-[760px]:justify-between @min-[900px]:grid-cols-[104px_68px_96px_64px_208px_116px_108px]';
 const GRID = cx('grid items-center gap-x-3 px-3', COLS);
 
 export function MatchCard({ m }: { m: MatchSummaryDto }) {
@@ -80,15 +80,12 @@ export function MatchCard({ m }: { m: MatchSummaryDto }) {
               {me.kills} <span className="text-ink-4">/</span> <span className={me.deaths ? 'text-loss' : undefined}>{me.deaths}</span> <span className="text-ink-4">/</span>{' '}
               {me.assists}
             </div>
-            <div className="mt-0.5 text-xs text-ink-3 @min-[760px]:hidden">
-              {me.cs} CS, {num(me.gold)} золота
-            </div>
+            <div className="mt-0.5 text-xs text-ink-3 @min-[760px]:hidden">{duration(m.durationSec)}</div>
           </div>
 
-          {/* CS сверху, золото под ним */}
-          <div className="hidden text-center leading-[18px] @min-[760px]:block" title="Добито миньонов и монстров; заработано золота">
-            <div className="text-sm">{me.cs}</div>
-            <div className="text-xs whitespace-nowrap text-ink-3">{num(me.gold)}</div>
+          {/* Длительность матча */}
+          <div className="hidden text-center text-sm @min-[760px]:block" title="Длительность матча">
+            {duration(m.durationSec)}
           </div>
 
           {/* Предметы, тринкет и слот задания роли */}
@@ -109,7 +106,6 @@ export function MatchCard({ m }: { m: MatchSummaryDto }) {
             <div className="text-ink-3">
               <TimeAgo ts={m.startTs + m.durationSec * 1000} />
             </div>
-            <div className="text-ink-3">{duration(m.durationSec)}</div>
           </div>
         </div>
 
@@ -187,8 +183,9 @@ export function MatchListHeader() {
           <span>Чемпион</span>
           <span className="text-center">LP</span>
           <span className="text-center">KDA</span>
-          <span className="text-center">CS, золото</span>
-          <span>Предметы</span>
+          <span className="text-center">Время</span>
+          {/* По центру над шестью предметами: слева слот задания роли (22 + 3 + 4 px), справа тринкет (3 + 4 + 22 px) и остаток колонки 3 px */}
+          <span className="pr-[32px] pl-[29px] text-center">Предметы</span>
           <span className="hidden text-center @min-[900px]:block">Составы</span>
           <span className="text-right">Режим</span>
         </div>

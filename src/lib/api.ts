@@ -19,6 +19,7 @@ import type {
   MatchDetailsDto,
   MatchPageDto,
   PlayStyleDto,
+  ChampionMasteryDto,
   ProfileDto,
   QueueFilter,
   RankDto,
@@ -123,6 +124,13 @@ export async function addAccount(puuid: string): Promise<AccountDto> {
   return db.addOwn(puuid);
 }
 
+/** Убрать из «Моих аккаунтов». Скачанные матчи остаются в базе, профиль открывается как чужой. */
+export async function removeAccount(puuid: string): Promise<void> {
+  if (IN_TAURI) return call('remove_account', { puuid });
+  await local();
+  db.removeOwn(puuid);
+}
+
 export async function getAccount(puuid: string): Promise<AccountDto> {
   if (IN_TAURI) return call('get_account', { puuid });
   await local();
@@ -156,6 +164,14 @@ export async function getPlayStyle(puuid: string): Promise<PlayStyleDto> {
   if (IN_TAURI) return call('get_play_style', { puuid });
   await local();
   return db.playStyle(seedOrThrow(puuid));
+}
+
+/** Мастерство чемпионов — для чужих профилей: один запрос к Riot, в базу не пишется. */
+export async function getChampionMastery(puuid: string): Promise<ChampionMasteryDto[]> {
+  if (IN_TAURI) return call('get_champion_mastery', { puuid });
+  await network();
+  guardKey();
+  return db.championMastery(seedOrThrow(puuid));
 }
 
 export async function getSeasonChampions(puuid: string, group: ChampionQueueGroup): Promise<ChampionSeasonStatDto[]> {

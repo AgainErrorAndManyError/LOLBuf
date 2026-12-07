@@ -7,7 +7,9 @@ import { KeyBanner } from '../features/profile/KeyBanner';
 import { ProfileHeader } from '../features/profile/ProfileHeader';
 import { ProfileTabs } from '../features/profile/ProfileTabs';
 import { StatsView } from '../features/profile/StatsView';
-import { useBackendEvents } from './queries';
+import { Welcome } from '../features/accounts/Welcome';
+import { Titlebar } from '../components/Titlebar';
+import { useAccounts, useBackendEvents } from './queries';
 import { ScrollContext } from './scroll';
 import { useSubjectPuuid, useUi } from './store';
 
@@ -17,6 +19,7 @@ export function App() {
   const tab = useUi((s) => s.tab);
   const setKeyStatus = useUi((s) => s.setKeyStatus);
   const selectedPuuid = useUi((s) => s.selectedPuuid);
+  const { data: accounts } = useAccounts();
 
   useBackendEvents();
 
@@ -33,17 +36,22 @@ export function App() {
 
   return (
     <div className="flex h-full flex-col">
+      <Titlebar />
       <AccountBar />
       <ScrollContext.Provider value={scrollEl}>
         <main id="main-scroll" ref={setScrollEl} className="relative min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
           <div>
             <KeyBanner />
             <div className="mx-auto max-w-[1440px] px-4 pb-8">
+              {!puuid && accounts?.length === 0 && <Welcome />}
               {puuid && (
                 <>
-                  <ProfileHeader key={`h-${puuid}`} puuid={puuid} />
+                  {/* Смена профиля: шапка проявляется заново, содержимое вкладки — с подъёмом (ключ у tabpanel) */}
+                  <div key={`h-${puuid}`} className="animate-fade">
+                    <ProfileHeader puuid={puuid} />
+                  </div>
                   <ProfileTabs puuid={puuid} />
-                  <div id="tabpanel" role="tabpanel" aria-labelledby={`tab-${tab}`} key={`${tab}-${puuid}`} className="animate-fade">
+                  <div id="tabpanel" role="tabpanel" aria-labelledby={`tab-${tab}`} key={`${tab}-${puuid}`} className="animate-rise">
                     {tab === 'stats' ? <StatsView puuid={puuid} /> : <LiveView puuid={puuid} />}
                   </div>
                 </>

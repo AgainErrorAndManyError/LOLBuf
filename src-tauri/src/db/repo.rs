@@ -266,6 +266,43 @@ impl Db {
         })
     }
 
+    pub fn unset_own(&self, puuid: &str) -> AppResult<()> {
+        self.with(|c| c.execute("UPDATE accounts SET is_own = 0 WHERE puuid = ?1", params![puuid]).map(|_| ()))
+    }
+
+    /// Профиль открыли в приложении (для чужих: от этого момента считается срок хранения).
+    pub fn touch_opened(&self, puuid: &str, now: i64) -> AppResult<()> {
+        self.with(|c| c.execute("UPDATE accounts SET opened_at = ?2 WHERE puuid = ?1", params![puuid, now]).map(|_| ()))
+    }
+
+    /// Удалить чужие профили, которые не открывали, не искали и не обновляли с `cutoff`,
+    /// и матчи, где не осталось ни своего аккаунта, ни ещё хранимого чужого. Свои данные не трогает.
+    /// Возвращает (удалено профилей, удалено матчей).
+    pub fn purge_foreign(&self, cutoff: i64) -> AppResult<(usize, usize)> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            tx.execute(
+                "CREATE TEMP TABLE keep_p AS SELECT puuid FROM accounts
+                 WHERE is_own = 1 OR MAX(opened_at, updated_at, summoner_at, added_at) >= ?1",
+                [cutoff],
+            )?;
+            let accounts = tx.execute("DELETE FROM accounts WHERE puuid NOT IN (SELECT puuid FROM keep_p)", [])?;
+            tx.execute_batch(
+                "CREATE TEMP TABLE drop_m AS SELECT match_id FROM matches m WHERE NOT EXISTS (
+                     SELECT 1 FROM participants p JOIN keep_p k ON k.puuid = p.puuid WHERE p.match_id = m.match_id);
+                 DELETE FROM participants WHERE match_id IN (SELECT match_id FROM drop_m);
+                 DELETE FROM match_lp WHERE match_id IN (SELECT match_id FROM drop_m);",
+            )?;
+            let matches = tx.execute("DELETE FROM matches WHERE match_id IN (SELECT match_id FROM drop_m)", [])?;
+            // Ранги участников чужих матчей и удалённых профилей: кэш всё равно живёт час.
+            tx.execute("DELETE FROM rank_cache WHERE fetched_at < ?1 AND puuid NOT IN (SELECT puuid FROM keep_p)", [cutoff])?;
+            tx.execute("DELETE FROM rank_snapshots WHERE puuid NOT IN (SELECT puuid FROM accounts)", [])?;
+            tx.execute_batch("DROP TABLE keep_p; DROP TABLE drop_m;")?;
+            tx.commit()?;
+            Ok((accounts, matches))
+        })
+    }
+
     pub fn set_updated(&self, puuid: &str, now: i64) -> AppResult<()> {
         self.with(|c| c.execute("UPDATE accounts SET updated_at = ?2 WHERE puuid = ?1", params![puuid, now]).map(|_| ()))
     }
@@ -714,6 +751,36 @@ fn sort_by_role<T>(v: &mut [T], key: impl Fn(&T) -> (i32, &str)) {
 mod tests {
     use super::*;
     use crate::sync::testutil::fake_match;
+
+    #[test]
+    fn purges_stale_foreign_keeps_own() {
+        let db = Db::open_in_memory().unwrap();
+        let day = 86_400_000;
+        let now = 10 * day;
+        for (puuid, own, opened) in [("me", true, 0), ("fresh", false, now - day), ("stale", false, now - 5 * day)] {
+            db.upsert_identity(puuid, puuid, "EUW").unwrap();
+            db.set_updated(puuid, opened).unwrap();
+            db.touch_opened(puuid, opened).unwrap();
+            if own {
+                db.set_own(puuid, 1).unwrap();
+            }
+        }
+        db.insert_match(&fake_match("EUW1_1", 420, 1_000_000, 1500, "me", true), b"{}").unwrap();
+        db.insert_match(&fake_match("EUW1_2", 420, 2_000_000, 1500, "fresh", true), b"{}").unwrap();
+        db.insert_match(&fake_match("EUW1_3", 420, 3_000_000, 1500, "stale", true), b"{}").unwrap();
+        db.insert_match_lp("EUW1_1", "me", 20).unwrap();
+
+        assert_eq!(db.purge_foreign(now - 3 * day).unwrap(), (1, 1));
+        assert!(db.account("me").unwrap().is_some());
+        assert!(db.account("fresh").unwrap().is_some());
+        assert!(db.account("stale").unwrap().is_none());
+        assert!(db.has_match("EUW1_1").unwrap() && db.has_match("EUW1_2").unwrap());
+        assert!(!db.has_match("EUW1_3").unwrap());
+        assert!(db.match_details("EUW1_3").unwrap().is_none());
+        assert!(db.has_match_lp("EUW1_1", "me").unwrap());
+        // Повторный проход ничего не удаляет (временные таблицы убраны).
+        assert_eq!(db.purge_foreign(now - 3 * day).unwrap(), (0, 0));
+    }
 
     #[test]
     fn stores_and_reads_match() {

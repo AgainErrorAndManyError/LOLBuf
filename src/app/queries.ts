@@ -22,6 +22,9 @@ export const useLpHistory = (puuid: string, queue: RankedQueue) =>
 export const usePlayStyle = (puuid: string) =>
   useQuery({ queryKey: ['playstyle', puuid], queryFn: () => api.getPlayStyle(puuid) });
 
+export const useChampionMastery = (puuid: string) =>
+  useQuery({ queryKey: ['mastery', puuid], queryFn: () => api.getChampionMastery(puuid), staleTime: 30 * 60_000 });
+
 export const useSeasonChampions = (puuid: string, group: ChampionQueueGroup) =>
   useQuery({ queryKey: ['season', puuid, group], queryFn: () => api.getSeasonChampions(puuid, group), placeholderData: (prev) => prev });
 

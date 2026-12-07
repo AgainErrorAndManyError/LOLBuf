@@ -1,6 +1,7 @@
 // Мок-«бэкенд»: то, что на этапе 2 будет SQLite + Riot API + LCU.
 import { fromAbsLp, toAbsLp } from '../lib/rank';
 import type {
+  ChampionMasteryDto,
   AccountDto,
   ChampionClass,
   ChampionQueueGroup,
@@ -44,6 +45,27 @@ function writeAdded(list: Identity[]) {
 }
 
 const added: Identity[] = readAdded();
+
+// Удалённые из «Моих аккаунтов» встроенные аккаунты макета (данные матчей остаются, как в базе приложения).
+const LS_REMOVED = 'lolbuff.mock.removedAccounts';
+const removed = new Set<string>(readRemoved());
+
+function readRemoved(): string[] {
+  try {
+    const raw = localStorage.getItem(LS_REMOVED);
+    return raw ? (JSON.parse(raw) as string[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeRemoved() {
+  try {
+    localStorage.setItem(LS_REMOVED, JSON.stringify([...removed]));
+  } catch {
+    /* хранилище недоступно — удаление проживёт до перезапуска */
+  }
+}
 const seedCache = new Map<string, PlayerSeed>();
 const updatedAt = new Map<string, number>([
   ['mock-puuid-aluna-11111', Date.now() - 3 * 60_000],
@@ -64,7 +86,7 @@ export const flags = {
 };
 
 export function isOwn(puuid: string): boolean {
-  return OWN_SEEDS.some((s) => s.puuid === puuid) || added.some((a) => a.puuid === puuid);
+  return (OWN_SEEDS.some((s) => s.puuid === puuid) && !removed.has(puuid)) || added.some((a) => a.puuid === puuid);
 }
 
 export function seedOf(puuid: string): PlayerSeed | null {
@@ -97,7 +119,7 @@ export function accountOf(seed: PlayerSeed): AccountDto {
 }
 
 export function ownAccounts(): AccountDto[] {
-  const seeds = [...OWN_SEEDS, ...added.map((a) => seedOf(a.puuid)!)];
+  const seeds = [...OWN_SEEDS.filter((s) => !removed.has(s.puuid)), ...added.map((a) => seedOf(a.puuid)!)];
   return seeds.map(accountOf);
 }
 
@@ -109,7 +131,9 @@ export function lookup(gameName: string, tagLine: string): AccountDto {
 }
 
 export function addOwn(puuid: string): AccountDto {
-  if (!isOwn(puuid)) {
+  if (!isOwn(puuid) && removed.delete(puuid)) {
+    writeRemoved();
+  } else if (!isOwn(puuid)) {
     const id = identityByPuuid(puuid);
     if (!id) throw new Error('Игрок не найден');
     added.push(id);
@@ -117,6 +141,18 @@ export function addOwn(puuid: string): AccountDto {
     touch(puuid); // при добавлении профиль скачивается заново
   }
   return accountOf(seedOf(puuid)!);
+}
+
+/** Убрать из своих: аккаунт становится обычным чужим профилем, скачанные матчи остаются. */
+export function removeOwn(puuid: string): void {
+  const i = added.findIndex((a) => a.puuid === puuid);
+  if (i >= 0) {
+    added.splice(i, 1);
+    writeAdded(added);
+  } else if (OWN_SEEDS.some((s) => s.puuid === puuid)) {
+    removed.add(puuid);
+    writeRemoved();
+  }
 }
 
 export function touch(puuid: string): void {
@@ -248,6 +284,27 @@ export function seasonChampions(seed: PlayerSeed, group: ChampionQueueGroup): Ch
     });
   }
   return [...merged.values()].sort((a, b) => b.games - a.games);
+}
+
+/** Мастерство: основные чемпионы сезона плюс «старые» с прошлых сезонов, очки — за все годы. */
+export function championMastery(seed: PlayerSeed): ChampionMasteryDto[] {
+  const rng = new Rng(`mastery:${seed.puuid}`);
+  const now = Date.now();
+  const day = 86_400_000;
+  const out = new Map<number, ChampionMasteryDto>();
+  for (const c of seasonChampions(seed, 'ranked')) {
+    const points = Math.round(c.games * rng.range(900, 1400) + rng.int(5_000, 160_000));
+    out.set(c.championId, { championId: c.championId, points, level: 0, lastPlayTime: now - rng.int(1, 20) * day });
+  }
+  const pool = Object.keys(CHAMPIONS).map(Number);
+  for (let i = 0; i < 14; i++) {
+    const id = pool[rng.int(0, pool.length - 1)];
+    if (out.has(id)) continue;
+    out.set(id, { championId: id, points: rng.int(2_000, 90_000), level: 0, lastPlayTime: now - rng.int(30, 700) * day });
+  }
+  // Уровень: 1–5 по порогам, дальше +1 за каждые ~11 000 очков (так растёт с 2024 года).
+  const levelOf = (p: number) => (p < 1800 ? 1 : p < 6000 ? 2 : p < 12600 ? 3 : p < 21600 ? 4 : p < 50000 ? 5 + Math.floor((p - 21600) / 9400) : 8 + Math.floor((p - 50000) / 11000));
+  return [...out.values()].map((m) => ({ ...m, level: levelOf(m.points) })).sort((a, b) => b.points - a.points);
 }
 
 const CLASSES: ChampionClass[] = ['Marksman', 'Assassin', 'Mage', 'Tank', 'Fighter', 'Support'];

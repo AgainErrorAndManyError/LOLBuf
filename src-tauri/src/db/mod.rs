@@ -14,7 +14,7 @@ pub use repo::*;
 
 const SCHEMA: &str = include_str!("schema.sql");
 /// Версия схемы (PRAGMA user_version) — для будущих миграций.
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 pub struct Db {
     conn: Mutex<Connection>,
@@ -40,6 +40,7 @@ impl Db {
         conn.execute_batch(SCHEMA)?;
         let v: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
         if v < SCHEMA_VERSION {
+            migrate(&conn)?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
         Ok(Db { conn: Mutex::new(conn) })
@@ -49,4 +50,14 @@ impl Db {
         let mut c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         Ok(f(&mut c)?)
     }
+}
+
+/// Миграции после `schema.sql` (он только создаёт недостающие таблицы, колонки в старые не добавляет).
+fn migrate(conn: &Connection) -> rusqlite::Result<()> {
+    // v2: когда чужой профиль последний раз открывали — по ней через 3 дня чистим его данные.
+    let has: bool = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('accounts') WHERE name = 'opened_at'", [], |r| r.get::<_, i64>(0))? > 0;
+    if !has {
+        conn.execute_batch("ALTER TABLE accounts ADD COLUMN opened_at INTEGER NOT NULL DEFAULT 0")?;
+    }
+    Ok(())
 }

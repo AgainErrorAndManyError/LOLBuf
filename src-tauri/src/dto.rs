@@ -19,6 +19,15 @@ pub struct AccountDto {
     pub updated_at: i64,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChampionMasteryDto {
+    pub champion_id: i32,
+    pub level: i32,
+    pub points: i64,
+    pub last_play_time: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct RankDto {

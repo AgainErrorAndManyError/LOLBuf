@@ -218,6 +218,12 @@ impl RiotClient {
         Ok(self.get_json(prio, Route::Euw1, "league-v4.by-puuid", &path).await?.unwrap_or_default())
     }
 
+    /// Champion-Mastery-V4: все чемпионы игрока по очкам мастерства (Riot отдаёт по убыванию очков). Один запрос.
+    pub async fn champion_masteries(&self, prio: Priority, puuid: &str) -> AppResult<Vec<ChampionMastery>> {
+        let path = format!("/lol/champion-mastery/v4/champion-masteries/by-puuid/{}", encode_segment(puuid));
+        Ok(self.get_json(prio, Route::Euw1, "champion-mastery-v4.by-puuid", &path).await?.unwrap_or_default())
+    }
+
     /// Spectator-V5: `None` — игрок сейчас не в игре.
     pub async fn active_game(&self, prio: Priority, puuid: &str) -> AppResult<Option<CurrentGame>> {
         let path = format!("/lol/spectator/v5/active-games/by-summoner/{}", encode_segment(puuid));

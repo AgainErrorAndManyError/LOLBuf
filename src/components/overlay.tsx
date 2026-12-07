@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { cx } from '../lib/cx';
+import { usePresence } from './misc';
 
 /** Короткая подсказка к кнопке. position: fixed — не обрезается прокруткой. */
 export function Tip({ label, children, side = 'right' }: { label: ReactNode; children: ReactElement; side?: 'right' | 'bottom' }) {
@@ -29,7 +30,11 @@ export function Tip({ label, children, side = 'right' }: { label: ReactNode; chi
   );
 }
 
-/** Панель под кнопкой: по левому краю кнопки (start) или по правому (end). Закрывается по Esc и клику мимо. */
+/**
+ * Панель под кнопкой: по левому краю кнопки (start) или по правому (end). Закрывается по Esc и клику мимо.
+ * stretch — панель-шторка: тянется до самого низа окна и выезжает справа, а не по высоте содержимого.
+ * Открывается и закрывается плавно: при закрытии панель ещё немного в DOM, пока играет анимация.
+ */
 export function Popover({
   anchor,
   open,
@@ -38,6 +43,7 @@ export function Popover({
   align = 'start',
   children,
   className,
+  stretch = false,
 }: {
   anchor: HTMLElement | null;
   open: boolean;
@@ -46,16 +52,20 @@ export function Popover({
   align?: 'start' | 'end';
   children: ReactNode;
   className?: string;
+  stretch?: boolean;
 }) {
   const panel = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState<{ left?: number; right?: number; top: number } | null>(null);
+  const { mounted, closing } = usePresence(open, stretch ? 180 : 140);
+  const [pos, setPos] = useState<{ left?: number; right?: number; top: number; bottom?: number } | null>(null);
 
   useLayoutEffect(() => {
     if (!open || !anchor) return;
     const r = anchor.getBoundingClientRect();
     const top = r.bottom + 8;
-    setPos(align === 'start' ? { left: Math.max(8, r.left), top } : { right: Math.max(8, window.innerWidth - r.right), top });
-  }, [open, anchor, align]);
+    const side = align === 'start' ? Math.max(8, r.left) : Math.max(8, window.innerWidth - r.right);
+    const bottom = stretch ? 0 : undefined;
+    setPos(align === 'start' ? { left: side, top, bottom } : { right: side, top, bottom });
+  }, [open, anchor, align, stretch]);
 
   useEffect(() => {
     if (!open) return;
@@ -78,14 +88,18 @@ export function Popover({
     };
   }, [open, onClose, anchor]);
 
-  if (!open || !pos) return null;
+  if (!mounted || !pos) return null;
   return createPortal(
     <div
       ref={panel}
       role="dialog"
       aria-label={label}
       className={cx(
-        'fixed z-40 max-h-[calc(100vh-72px)] animate-reveal overflow-y-auto rounded-[10px] border border-line bg-panel shadow-[0_14px_40px_rgb(0_0_0/0.5)]',
+        'fixed z-40 overflow-y-auto border border-line bg-panel shadow-[0_14px_40px_rgb(0_0_0/0.5)]',
+        stretch
+          ? cx('rounded-t-[10px] border-b-0', closing ? 'animate-drawer-out' : 'animate-drawer-in')
+          : cx('max-h-[calc(100vh-72px-var(--titlebar-h))] rounded-[10px]', closing ? 'animate-reveal-out' : 'animate-reveal'),
+        closing && 'pointer-events-none',
         className,
       )}
       style={pos}

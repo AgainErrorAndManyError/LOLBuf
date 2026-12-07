@@ -85,9 +85,10 @@ export function ItemIcon({ id, size }: { id: number; size: number }) {
 }
 
 /**
- * Инвентарь: 6 слотов, тринкет и слот задания роли (у стрелка там ботинки).
- * Узко (< 760 px контейнера) — сеткой 4 × 2, как в клиенте; широко — одной строкой.
- * Возвращает две ячейки сетки, одна из которых скрыта.
+ * Инвентарь: слот задания роли (у стрелка там ботинки), 6 слотов и тринкет.
+ * Широко — одной строкой: ботинки, зазор, предметы, зазор, тринкет. Место под ботинки есть в каждой строке,
+ * чтобы предметы стояли ровной колонкой и у тех, у кого слота нет.
+ * Узко (< 760 px контейнера) — сеткой 4 × 2, как в клиенте. Возвращает две ячейки сетки, одна из которых скрыта.
  */
 export function Inventory({ items, trinket, roleBound, narrowSize }: { items: number[]; trinket: number; roleBound: number; narrowSize: number }) {
   return (
@@ -99,25 +100,20 @@ export function Inventory({ items, trinket, roleBound, narrowSize }: { items: nu
         {roleBound ? <RoleSlotIcon id={roleBound} size={narrowSize} /> : null}
       </div>
       <div className="hidden items-center gap-[3px] @min-[760px]:flex">
+        <span className="mr-1 flex">{roleBound ? <RoleSlotIcon id={roleBound} size={22} /> : <span className="size-[22px]" aria-hidden />}</span>
         {items.map((id, i) => (
           <ItemIcon key={i} id={id} size={22} />
         ))}
         <span className="ml-1 flex">
           <ItemIcon id={trinket} size={22} />
         </span>
-        {roleBound ? (
-          <span className="ml-1 flex">
-            <RoleSlotIcon id={roleBound} size={22} />
-          </span>
-        ) : null}
       </div>
     </>
   );
 }
 
-/** Слот задания роли — тонкая латунная обводка, чтобы не путать с обычными ячейками. */
 function RoleSlotIcon({ id, size }: { id: number; size: number }) {
-  return <GameImg src={itemIcon(id)} alt={itemName(id)} title={`${itemName(id)} — слот задания роли`} size={size} className="rounded-[4px] ring-1 ring-brass/80" />;
+  return <GameImg src={itemIcon(id)} alt={itemName(id)} title={`${itemName(id)} — слот задания роли`} size={size} className="rounded-[4px]" />;
 }
 
 export function SpellIcon({ id, size }: { id: number; size: number }) {

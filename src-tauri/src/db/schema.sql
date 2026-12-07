@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS accounts (
     added_at       INTEGER NOT NULL DEFAULT 0,
     -- Фоновая докачка сезона завершена, unix ms. NULL — не завершена.
     season_done_at INTEGER
+    -- opened_at INTEGER NOT NULL DEFAULT 0 — добавляется миграцией v2 (db/mod.rs): когда профиль последний раз открывали.
 );
 CREATE INDEX IF NOT EXISTS idx_accounts_riot_id ON accounts (lower(game_name), lower(tag));
 

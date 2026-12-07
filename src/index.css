@@ -52,6 +52,14 @@
 
   --animate-reveal: reveal 180ms cubic-bezier(0.16, 1, 0.3, 1);
   --animate-fade: fade 160ms ease-out;
+  /* Всплывающие панели: появление и исчезновение. */
+  --animate-reveal-out: reveal-out 140ms ease-in forwards;
+  --animate-drawer-in: drawer-in 240ms cubic-bezier(0.16, 1, 0.3, 1);
+  --animate-drawer-out: drawer-out 180ms cubic-bezier(0.7, 0, 0.84, 0) forwards;
+  --animate-pop-in: pop-in 160ms cubic-bezier(0.16, 1, 0.3, 1);
+  --animate-pop-out: pop-out 120ms ease-in forwards;
+  /* Появление нового содержимого: вкладки, перестроенная лента матчей. */
+  --animate-rise: rise 280ms cubic-bezier(0.16, 1, 0.3, 1);
   --animate-spin-slow: spin 0.9s linear infinite;
 
   @keyframes reveal {
@@ -72,11 +80,89 @@
       opacity: 1;
     }
   }
+  @keyframes reveal-out {
+    to {
+      opacity: 0;
+      transform: translateY(-4px);
+    }
+  }
+  @keyframes drawer-in {
+    from {
+      opacity: 0;
+      transform: translateX(24px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  @keyframes drawer-out {
+    to {
+      opacity: 0;
+      transform: translateX(24px);
+    }
+  }
+  @keyframes pop-in {
+    from {
+      opacity: 0;
+      transform: translateY(-4px) scale(0.97);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  @keyframes pop-out {
+    to {
+      opacity: 0;
+      transform: translateY(-4px) scale(0.97);
+    }
+  }
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
 }
 
 @layer base {
   :root {
     color-scheme: dark;
+    /* Своя верхняя панель окна (decorations: false в tauri.conf.json). Цвет переопределяет applyTitlebar. */
+    --titlebar-h: 32px;
+    --tb-bg: var(--color-abyss);
+    --tb-fg: var(--color-ink);
+  }
+
+  /* Окно без системной рамки и тени: рисуем свою в 1px цветом темы, поверх всего и не мешая щелчкам. */
+  body::after {
+    content: '';
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+    border: 1px solid var(--color-line);
+    pointer-events: none;
+    transition: border-color 240ms ease-out;
+  }
+
+  html.is-window-blurred body::after {
+    border-color: var(--color-line-soft);
+  }
+
+  html.is-window-maximized body::after {
+    display: none;
+  }
+
+  /* Смена темы, акцента или цвета панели: на один кадр без переходов, чтобы всё перекрасилось разом. */
+  html.theme-switching *,
+  html.theme-switching *::before,
+  html.theme-switching *::after {
+    transition: none !important;
   }
 
   html,
@@ -231,5 +317,78 @@
 
   .field[aria-invalid='true'] {
     border-color: var(--color-loss);
+  }
+
+  /* Верхняя панель окна, как в ManagerPassword. */
+  .titlebar {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 8px;
+    height: var(--titlebar-h);
+    padding-left: 10px;
+    background: var(--tb-bg);
+    color: var(--tb-fg);
+    user-select: none;
+    transition:
+      background-color 240ms ease-out,
+      color 240ms ease-out;
+  }
+
+  .titlebar-icon {
+    width: 16px;
+    height: 16px;
+    pointer-events: none;
+  }
+
+  .titlebar-title {
+    flex: 1;
+    min-width: 0;
+    font-size: 12px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    pointer-events: none;
+  }
+
+  .titlebar.is-blurred .titlebar-title,
+  .titlebar.is-blurred .tb-glyph {
+    opacity: 0.55;
+  }
+
+  .titlebar-controls {
+    display: flex;
+    align-self: stretch;
+  }
+
+  .tb-btn {
+    display: grid;
+    place-items: center;
+    width: 46px;
+    height: 100%;
+    background: transparent;
+    color: inherit;
+    cursor: default;
+  }
+
+  .tb-btn:hover {
+    background: color-mix(in srgb, currentColor 12%, transparent);
+  }
+
+  .tb-btn:active {
+    background: color-mix(in srgb, currentColor 20%, transparent);
+  }
+
+  /* Красный «Закрыть» — системный цвет Windows, от темы не зависит. */
+  .tb-close:hover,
+  .tb-close:active {
+    background: #c42b1c;
+    color: #fff;
+  }
+
+  .tb-glyph {
+    font-family: 'Segoe Fluent Icons', 'Segoe MDL2 Assets';
+    font-size: 10px;
+    line-height: 1;
   }
 }

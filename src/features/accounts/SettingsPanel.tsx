@@ -1,13 +1,14 @@
-import { useQueryClient } from '@tanstack/react-query';
-import { LoaderCircle, Plus } from 'lucide-react';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { LoaderCircle, Plus, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useAccounts, useLiveGame } from '../../app/queries';
 import { useSubjectPuuid, useUi } from '../../app/store';
 import { Switch } from '../../components/overlay';
-import { getBackendStatus, IN_TAURI, mock, onRateStatus, onSyncProgress, reloadEnv } from '../../lib/api';
+import { getBackendStatus, IN_TAURI, mock, onRateStatus, onSyncProgress, reloadEnv, removeAccount } from '../../lib/api';
 import { cx } from '../../lib/cx';
 import { profileIcon } from '../../lib/staticData';
-import type { BackendStatusDto } from '../../lib/types';
+import type { AccountDto, BackendStatusDto } from '../../lib/types';
+import { AppearanceSettings } from './AppearanceSettings';
 
 export function SettingsPanel({ onAddAccount }: { onAddAccount: () => void }) {
   const qc = useQueryClient();
@@ -19,20 +20,14 @@ export function SettingsPanel({ onAddAccount }: { onAddAccount: () => void }) {
   const [reloading, setReloading] = useState(false);
 
   return (
-    <div className="p-4">
+    <div className="flex min-h-full flex-col p-4">
       <h2 className="text-base font-semibold">Настройки</h2>
 
       <section className="mt-3">
         <h3 className="text-sm font-medium text-ink-2">Мои аккаунты</h3>
-        <ul className="mt-1.5 space-y-1">
+        <ul className="mt-1.5">
           {accounts?.map((a) => (
-            <li key={a.puuid} className="flex items-center gap-2 text-sm">
-              <img src={profileIcon(a.profileIconId)} alt="" className="size-6 rounded-full bg-raised" draggable={false} />
-              <span>
-                {a.gameName}
-                <span className="text-ink-3">#{a.tagLine}</span>
-              </span>
-            </li>
+            <OwnAccountRow key={a.puuid} a={a} />
           ))}
         </ul>
         <button type="button" className="btn btn-secondary mt-2.5 h-8 w-full" onClick={onAddAccount}>
@@ -41,34 +36,9 @@ export function SettingsPanel({ onAddAccount }: { onAddAccount: () => void }) {
         </button>
       </section>
 
-      <section className="mt-3 rounded-[8px] bg-ground p-3">
-        <div className="flex items-center justify-between gap-3">
-          <div>
-            <h3 className="text-sm font-medium">Ключ Riot API</h3>
-            <p className={cx('mt-0.5 text-xs', keyStatus === 'ok' ? 'text-ink-3' : 'text-loss')}>
-              {keyStatus === 'ok' ? 'Работает. Лимит: 20 запросов в секунду, 100 за 2 минуты.' : 'Истёк. Замените RIOT_API_KEY в .env.'}
-            </p>
-          </div>
-          <button
-            type="button"
-            className="btn btn-secondary h-8 px-3"
-            disabled={reloading}
-            onClick={async () => {
-              setReloading(true);
-              await reloadEnv();
-              setReloading(false);
-            }}
-          >
-            {reloading && <LoaderCircle size={14} className="animate-spin-slow" />}
-            Перечитать .env
-          </button>
-        </div>
-        <p className="mt-2 text-xs text-ink-3">Файл .env лежит рядом с LolBuff.exe.</p>
-      </section>
+      <AppearanceSettings />
 
-      {IN_TAURI ? (
-        <BackendStatus />
-      ) : (
+      {!IN_TAURI && (
       <section className="mt-4">
         <h3 className="text-sm font-medium text-ink-2">Только для макета</h3>
         <div className="mt-1 divide-y divide-line-soft">
@@ -108,7 +78,95 @@ export function SettingsPanel({ onAddAccount }: { onAddAccount: () => void }) {
         </div>
       </section>
       )}
+
+      {/* Отступ над нижним блоком, когда панель заполнена целиком и mt-auto сжимается в ноль. */}
+      <div className="h-4 shrink-0" aria-hidden />
+      {/* Ключ и состояние бэкенда — одним блоком, прижатым к низу панели. */}
+      <section className="mt-auto rounded-[8px] bg-ground p-3">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-medium">Ключ Riot API</h3>
+            <p className={cx('mt-0.5 text-xs', keyStatus === 'ok' ? 'text-ink-3' : 'text-loss')}>
+              {keyStatus === 'ok' ? 'Работает. Лимит: 20 запросов в секунду, 100 за 2 минуты.' : 'Истёк. Замените RIOT_API_KEY в .env.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            className="btn btn-secondary h-8 px-3"
+            disabled={reloading}
+            onClick={async () => {
+              setReloading(true);
+              await reloadEnv();
+              setReloading(false);
+            }}
+          >
+            {reloading && <LoaderCircle size={14} className="animate-spin-slow" />}
+            Перечитать .env
+          </button>
+        </div>
+        <p className="mt-2 text-xs text-ink-3">Файл .env лежит рядом с LolBuff.exe.</p>
+        {IN_TAURI && <BackendStatus />}
+      </section>
     </div>
+  );
+}
+
+/**
+ * Свой аккаунт в настройках. Удаление подтверждается в той же строке, без отдельного окна.
+ * Удаляется только отметка «мой»: скачанные матчи остаются, профиль можно открыть поиском как чужой.
+ */
+function OwnAccountRow({ a }: { a: AccountDto }) {
+  const qc = useQueryClient();
+  const [confirming, setConfirming] = useState(false);
+  const remove = useMutation({
+    mutationFn: () => removeAccount(a.puuid),
+    onSuccess: async () => {
+      await qc.invalidateQueries({ queryKey: ['accounts'] });
+      await qc.invalidateQueries({ queryKey: ['profile', a.puuid] });
+    },
+  });
+
+  return (
+    <li className={cx('-mx-2 flex h-9 items-center gap-2 rounded-[6px] px-2 text-sm', confirming && 'bg-loss/10')}>
+      <img src={profileIcon(a.profileIconId)} alt="" className="size-6 shrink-0 rounded-full bg-raised" draggable={false} />
+      {confirming ? (
+        <>
+          <span className="min-w-0 flex-1 truncate">
+            Удалить <span className="font-medium">{a.gameName}</span>?
+          </span>
+          <button
+            type="button"
+            className="btn h-7 shrink-0 bg-loss px-2.5 text-xs font-semibold text-white hover:bg-loss/85"
+            disabled={remove.isPending}
+            autoFocus
+            onClick={() => remove.mutate()}
+          >
+            {remove.isPending && <LoaderCircle size={12} className="animate-spin-slow" />}
+            Удалить
+          </button>
+          <button type="button" className="btn btn-ghost h-7 shrink-0 px-2.5 text-xs" disabled={remove.isPending} onClick={() => setConfirming(false)}>
+            Отмена
+          </button>
+        </>
+      ) : (
+        <>
+          <span className="min-w-0 flex-1 truncate">
+            {a.gameName}
+            <span className="text-ink-3">#{a.tagLine}</span>
+          </span>
+          <button
+            type="button"
+            className="btn btn-ghost size-7 shrink-0 p-0 text-ink-3 hover:text-loss"
+            onClick={() => setConfirming(true)}
+            aria-label={`Удалить ${a.gameName}#${a.tagLine} из моих аккаунтов`}
+            title="Удалить из моих аккаунтов"
+          >
+            <Trash2 size={14} />
+          </button>
+        </>
+      )}
+      {remove.isError && <span className="sr-only">Не удалось удалить аккаунт</span>}
+    </li>
   );
 }
 
@@ -134,8 +192,8 @@ function BackendStatus() {
   const name = (puuid: string) => accounts?.find((a) => a.puuid === puuid)?.gameName ?? puuid.slice(0, 8);
   const season = st.progress.filter((p) => p.phase === 'season' && (p.running || p.total > 0));
   return (
-    <section className="mt-4">
-      <h3 className="text-sm font-medium text-ink-2">Состояние</h3>
+    <div className="mt-3 border-t border-line-soft pt-3">
+      <h3 className="text-sm font-medium">Состояние</h3>
       <dl className="mt-1.5 space-y-1 text-xs text-ink-3">
         <div className="flex justify-between gap-3">
           <dt>Запросов к Riot с запуска</dt>
@@ -167,6 +225,6 @@ function BackendStatus() {
         {!st.backfillEnabled && <p>Фоновая докачка сезона выключена.</p>}
         {st.backfillEnabled && st.backfillLimit != null && <p>Докачка ограничена: {st.backfillLimit} матчей за проход.</p>}
       </dl>
-    </section>
+    </div>
   );
 }

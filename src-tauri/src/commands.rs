@@ -35,6 +35,11 @@ pub async fn add_account(core: Ctx<'_>, puuid: String) -> Res<AccountDto> {
 }
 
 #[tauri::command]
+pub async fn remove_account(core: Ctx<'_>, puuid: String) -> Res<()> {
+    service::remove_account(&core, &puuid)
+}
+
+#[tauri::command]
 pub async fn get_account(core: Ctx<'_>, puuid: String) -> Res<AccountDto> {
     service::get_account(&core, &puuid).await
 }
@@ -57,6 +62,11 @@ pub async fn refresh_profile(core: Ctx<'_>, puuid: String) -> Res<AccountDto> {
 #[tauri::command]
 pub async fn get_lp_history(core: Ctx<'_>, puuid: String, queue: String) -> Res<Vec<LpPointDto>> {
     service::get_lp_history(&core, &puuid, &queue).await
+}
+
+#[tauri::command]
+pub async fn get_champion_mastery(core: Ctx<'_>, puuid: String) -> Res<Vec<ChampionMasteryDto>> {
+    service::get_champion_mastery(&core, &puuid).await
 }
 
 #[tauri::command]

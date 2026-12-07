@@ -5,7 +5,7 @@ export type PlatformId = 'EUW1';
 export type Position = 'TOP' | 'JUNGLE' | 'MIDDLE' | 'BOTTOM' | 'UTILITY';
 export type TeamId = 100 | 200;
 
-/** 420 — Соло/Дуо, 440 — Флекс, 400 — Выбор вслепую/драфт, 490 — Быстрая игра, 480 — Swiftplay */
+/** 420 — Соло/Дуо, 440 — Флекс, 400 — Выбор вслепую/драфт, 490 — Быстрая игра, 480 — Быстрая игра (Swiftplay) */
 export type QueueId = 420 | 440 | 400 | 490 | 480;
 export type QueueFilter = 'all' | 'solo' | 'flex' | 'normal';
 export type RankedQueue = 'RANKED_SOLO_5x5' | 'RANKED_FLEX_SR';
@@ -64,6 +64,15 @@ export interface ProfileDto {
   /** Пик сезона ведём сами по снимкам LP — есть только у своих аккаунтов. */
   peakSolo: PeakRankDto | null;
   peakFlex: PeakRankDto | null;
+}
+
+/** Champion-Mastery-V4: очки мастерства за всё время, без винрейта и KDA. */
+export interface ChampionMasteryDto {
+  championId: number;
+  level: number;
+  points: number;
+  /** unix ms */
+  lastPlayTime: number;
 }
 
 export interface LpPointDto extends RankDto {

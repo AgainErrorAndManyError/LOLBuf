@@ -20,7 +20,8 @@ use crate::state::Core;
 /// 2. опрос spectator по выбранному аккаунту;
 /// 3. свои аккаунты, у которых данным больше 30 минут, — синхронизация (P2), выбранный первым;
 /// 4. фоновая докачка сезона (P3);
-/// 5. раз в секунду — состояние лимитов для UI.
+/// 5. раз в секунду — состояние лимитов для UI;
+/// 6. при запуске и раз в 6 часов — удаление чужих профилей, не открытых 3 дня.
 pub async fn startup(core: Arc<Core>) {
     {
         let c = core.clone();
@@ -33,6 +34,10 @@ pub async fn startup(core: Arc<Core>) {
     {
         let c = core.clone();
         tokio::spawn(async move { rate_ticker(c).await });
+    }
+    {
+        let c = core.clone();
+        tokio::spawn(async move { purge_worker(c).await });
     }
     // Ключ могли сменить на ключ другого проекта: тогда PUUID в базе чужие (1 запрос).
     match rebind::check_key_project(&core, Priority::Profile).await {
@@ -62,6 +67,18 @@ pub async fn startup(core: Arc<Core>) {
         }
     }
     tokio::spawn(season::worker(core.clone()));
+}
+
+/// При запуске и раз в 6 часов: удалить чужие профили, которые не открывали 3 дня.
+async fn purge_worker(core: Arc<Core>) {
+    loop {
+        match core.db.purge_foreign(now_ms() - profile::FOREIGN_KEEP_MS) {
+            Ok((0, 0)) => {}
+            Ok((a, m)) => log::info!("очистка: удалено чужих профилей {a}, матчей {m}"),
+            Err(e) => log::warn!("очистка чужих профилей: {e}"),
+        }
+        tokio::time::sleep(profile::PURGE_EVERY).await;
+    }
 }
 
 async fn rate_ticker(core: Arc<Core>) {

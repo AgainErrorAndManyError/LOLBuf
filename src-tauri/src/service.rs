@@ -65,6 +65,17 @@ pub async fn add_account(core: &Arc<Core>, puuid: &str) -> AppResult<AccountDto>
     Ok(core.db.account(puuid)?.ok_or(AppError::NotFound)?.to_dto())
 }
 
+/// Убрать из своих аккаунтов: профиль становится чужим. Фоновый синк и докачка сезона его больше не трогают,
+/// а через 3 дня без открытия очистка удалит его матчи и снимки LP (матчи с другими своими аккаунтами останутся).
+pub fn remove_account(core: &Arc<Core>, puuid: &str) -> AppResult<()> {
+    let puuid = core.db.canonical(puuid)?;
+    core.db.unset_own(&puuid)?;
+    if core.selected.read().unwrap().as_deref() == Some(puuid.as_str()) {
+        core.selection_changed.notify_one();
+    }
+    Ok(())
+}
+
 pub async fn get_account(core: &Arc<Core>, puuid: &str) -> AppResult<AccountDto> {
     Ok(profile::ensure_account(core, puuid, Priority::Interactive).await?.to_dto())
 }
@@ -85,6 +96,9 @@ pub async fn get_profile(core: &Arc<Core>, puuid: &str) -> AppResult<ProfileDto>
     let acc = profile::ensure_account(core, puuid, Priority::Interactive).await?;
     let puuid = acc.puuid.as_str();
     let now = now_ms();
+    if !acc.is_own {
+        core.db.touch_opened(puuid, now)?;
+    }
     if acc.updated_at == 0 {
         profile::sync_profile(core, puuid, Priority::Interactive, Some(1)).await?;
     } else if !acc.is_own && now - acc.updated_at > profile::FOREIGN_STALE_MS {
@@ -128,6 +142,33 @@ pub async fn get_lp_history(core: &Arc<Core>, puuid: &str, queue: &str) -> AppRe
         return Ok(Vec::new());
     }
     lp::history(&core.db, puuid, queue)
+}
+
+/// Мастерство чемпионов — для чужих профилей вместо чемпионов сезона: один запрос, без матчей.
+/// В базу не пишем: держим в памяти 30 минут.
+pub async fn get_champion_mastery(core: &Arc<Core>, puuid: &str) -> AppResult<Vec<ChampionMasteryDto>> {
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<String, (i64, Vec<ChampionMasteryDto>)>>> = OnceLock::new();
+    const TTL_MS: i64 = 30 * 60_000;
+    let cache = CACHE.get_or_init(Default::default);
+    let puuid = core.db.canonical(puuid)?;
+    let now = now_ms();
+    if let Some((at, v)) = cache.lock().unwrap().get(&puuid) {
+        if now - at < TTL_MS {
+            return Ok(v.clone());
+        }
+    }
+    let list: Vec<ChampionMasteryDto> = core
+        .riot
+        .champion_masteries(Priority::Interactive, &puuid)
+        .await?
+        .into_iter()
+        .map(|m| ChampionMasteryDto { champion_id: m.champion_id, level: m.champion_level, points: m.champion_points, last_play_time: m.last_play_time })
+        .collect();
+    let mut c = cache.lock().unwrap();
+    c.retain(|_, (at, _)| now - *at < TTL_MS);
+    c.insert(puuid, (now, list.clone()));
+    Ok(list)
 }
 
 pub async fn get_play_style(core: &Arc<Core>, puuid: &str) -> AppResult<PlayStyleDto> {
