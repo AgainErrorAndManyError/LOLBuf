@@ -18,7 +18,14 @@ export const apiSettings: ApiSettingsDto = {
   maxRatePer2min: 100_000,
 };
 
-export const appSettings: AppSettingsDto = { closeToTray: false, autostart: false, startHidden: false, autostartError: null };
+export const appSettings: AppSettingsDto = {
+  closeToTray: false,
+  autostart: false,
+  startHidden: false,
+  closeAsked: false,
+  autostartAsked: false,
+  autostartError: null,
+};
 
 /** Ключ в макете: «RGAPI-…» с «403» внутри — Riot его не примет, «401» — тоже; остальные принимаются. */
 export function checkKey(key: string): KeySaveDto['status'] {

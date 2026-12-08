@@ -183,3 +183,15 @@ pub async fn set_app_settings(app: tauri::AppHandle, core: Ctx<'_>, settings: Ap
 pub async fn get_app_info() -> Res<AppInfoDto> {
     Ok(shell::info())
 }
+
+/// Ответ на «что делает крестик» при первом закрытии: закрыть или спрятать окно (proceed: false — не закрывать).
+#[tauri::command]
+pub async fn close_main(app: tauri::AppHandle, core: Ctx<'_>, proceed: bool) -> Res<()> {
+    shell::close_main(&app, &core, proceed);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn open_data_dir(app: tauri::AppHandle) -> Res<()> {
+    shell::open_data_dir(&app)
+}

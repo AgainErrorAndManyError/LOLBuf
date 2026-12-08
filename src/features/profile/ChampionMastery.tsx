@@ -30,10 +30,15 @@ export function ChampionMastery({ puuid }: { puuid: string }) {
           {m.lastPlayTime > 0 ? <TimeAgo ts={m.lastPlayTime} /> : '—'}
         </div>
       </div>
-      <div className="min-w-12 text-right" title="Уровень мастерства">
-        <div className="text-md leading-5 font-bold tabular-nums">{m.level}</div>
-        <div className="text-2xs text-ink-3">уровень</div>
-      </div>
+      <span
+        className={cx(
+          'min-w-9 rounded-[6px] px-2 text-center text-base leading-7 font-bold tabular-nums',
+          m.level >= 10 ? 'bg-brass/15 text-brass' : 'bg-raised text-ink',
+        )}
+        title={`Уровень мастерства ${m.level}`}
+      >
+        {m.level}
+      </span>
     </li>
   );
 
@@ -56,6 +61,11 @@ export function ChampionMastery({ puuid }: { puuid: string }) {
       ) : (
         <>
           <div className="animate-rise pb-1">
+            {/* Подписи колонок один раз сверху, а не «уровень» в каждой строке. */}
+            <div className="grid grid-cols-[32px_minmax(0,1fr)_auto] gap-3 px-4 pb-1 text-2xs font-medium tracking-wide text-ink-3 uppercase" aria-hidden>
+              <span className="col-span-2">Чемпион · последняя игра</span>
+              <span className="min-w-9 text-center">Ур.</span>
+            </div>
             <ul>{list.slice(0, SHOWN).map(renderRow)}</ul>
             {/* остальные строки раскрываются плавно */}
             <Collapse open={all}>

@@ -9,14 +9,16 @@
 //! - Окно создаётся скрытым (`visible: false` в tauri.conf.json) и показывается в `setup`, если это не автозапуск
 //!   с «сразу в трей».
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::plugin::TauriPlugin;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Builder, Manager, Runtime, Window, WindowEvent};
+use tauri::{AppHandle, Builder, Emitter, Manager, Runtime, Window, WindowEvent};
 use tauri_plugin_autostart::ManagerExt as _;
+use tauri_plugin_opener::OpenerExt as _;
 
 use crate::error::{AppError, AppResult};
 use crate::state::{Core, ShellSettings};
@@ -88,17 +90,51 @@ pub fn setup<R: Runtime>(app: &tauri::App<R>, core: &Arc<Core>) -> tauri::Result
     Ok(())
 }
 
+/// Событие для окна: крестик нажат впервые — спросить, закрывать LolBuff или прятать в трей.
+pub const CLOSE_REQUESTED: &str = "close-requested";
+
+/// Окно уже спрашивает про крестик. Второе нажатие крестика, пока вопрос открыт (или интерфейс не ответил), закрывает.
+static ASKING: AtomicBool = AtomicBool::new(false);
+
 /// Крестик главного окна: закрыть приложение или спрятать окно в трей (настройки → «Приложение»).
+/// Пока пользователь не выбирал — не закрываемся, а спрашиваем в окне (`close-requested`, ответ — `close_main`).
 pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
     let WindowEvent::CloseRequested { api, .. } = event else { return };
     if window.label() != MAIN {
         return;
     }
-    let to_tray = window.app_handle().try_state::<Arc<Core>>().is_some_and(|c| c.shell().close_to_tray);
-    if to_tray {
+    let Some(shell) = window.app_handle().try_state::<Arc<Core>>().map(|c| c.shell()) else { return };
+    if !shell.close_asked && !ASKING.swap(true, Ordering::SeqCst) {
+        api.prevent_close();
+        let _ = window.emit(CLOSE_REQUESTED, ());
+        return;
+    }
+    if shell.close_to_tray {
         api.prevent_close();
         let _ = window.hide();
     }
+}
+
+/// Ответ на вопрос о крестике: выбор уже сохранён через `set_app_settings`, теперь закрыть или спрятать окно.
+/// `proceed: false` — пользователь передумал закрывать.
+pub fn close_main<R: Runtime>(app: &AppHandle<R>, core: &Core, proceed: bool) {
+    ASKING.store(false, Ordering::SeqCst);
+    if !proceed {
+        return;
+    }
+    if core.shell().close_to_tray {
+        if let Some(w) = app.get_webview_window(MAIN) {
+            let _ = w.hide();
+        }
+    } else {
+        app.exit(0);
+    }
+}
+
+/// Открыть папку данных в Проводнике.
+pub fn open_data_dir<R: Runtime>(app: &AppHandle<R>) -> AppResult<()> {
+    let dir = crate::config::data_dir();
+    app.opener().open_path(dir.display().to_string(), None::<&str>).map_err(|e| AppError::internal(format!("Не удалось открыть папку: {e}")))
 }
 
 /// Раздел настроек «Приложение».
@@ -109,6 +145,12 @@ pub struct AppSettingsDto {
     /// Запускать вместе с Windows (читается из реестра, а не из базы).
     pub autostart: bool,
     pub start_hidden: bool,
+    /// Про крестик уже спрашивали.
+    #[serde(default)]
+    pub close_asked: bool,
+    /// Про автозапуск уже спрашивали.
+    #[serde(default)]
+    pub autostart_asked: bool,
     /// Автозапуск не прочитан или не изменён (ошибка реестра).
     #[serde(default, skip_deserializing)]
     pub autostart_error: Option<String>,
@@ -120,11 +162,23 @@ pub fn settings<R: Runtime>(app: &AppHandle<R>, core: &Core) -> AppSettingsDto {
         Ok(v) => (v, None),
         Err(e) => (false, Some(e.to_string())),
     };
-    AppSettingsDto { close_to_tray: s.close_to_tray, autostart, start_hidden: s.start_hidden, autostart_error }
+    AppSettingsDto {
+        close_to_tray: s.close_to_tray,
+        autostart,
+        start_hidden: s.start_hidden,
+        close_asked: s.close_asked,
+        autostart_asked: s.autostart_asked,
+        autostart_error,
+    }
 }
 
 pub fn apply<R: Runtime>(app: &AppHandle<R>, core: &Core, dto: &AppSettingsDto) -> AppResult<AppSettingsDto> {
-    core.set_shell(ShellSettings { close_to_tray: dto.close_to_tray, start_hidden: dto.start_hidden })?;
+    core.set_shell(ShellSettings {
+        close_to_tray: dto.close_to_tray,
+        start_hidden: dto.start_hidden,
+        close_asked: dto.close_asked,
+        autostart_asked: dto.autostart_asked,
+    })?;
     let al = app.autolaunch();
     if al.is_enabled().ok() != Some(dto.autostart) {
         let r = if dto.autostart { al.enable() } else { al.disable() };

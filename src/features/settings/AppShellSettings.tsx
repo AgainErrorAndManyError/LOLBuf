@@ -34,7 +34,7 @@ export function AppShellSettings() {
             { value: 'close', label: 'Закрывает LolBuff' },
             { value: 'tray', label: 'Прячет в трей' },
           ]}
-          onChange={(v) => update({ closeToTray: v === 'tray' })}
+          onChange={(v) => update({ closeToTray: v === 'tray', closeAsked: true })}
         />
       </SettingsGroup>
 
@@ -44,7 +44,7 @@ export function AppShellSettings() {
             label="Запускать вместе с Windows"
             hint="LolBuff откроется сам при входе в систему."
             checked={s.autostart}
-            onChange={(v) => update({ autostart: v })}
+            onChange={(v) => update(v ? { autostart: true, autostartAsked: true } : { autostart: false, startHidden: false, autostartAsked: true })}
           />
           <Switch
             label="При автозапуске сразу прятать в трей"

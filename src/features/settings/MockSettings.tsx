@@ -34,6 +34,12 @@ export function MockSettings() {
           </div>
         </div>
         <div className="flex items-center justify-between gap-3 py-2">
+          <span className="text-sm">Крестик окна (вопрос при первом закрытии)</span>
+          <button type="button" className="btn btn-secondary h-8 px-3" onClick={() => mock.requestClose()}>
+            Нажать
+          </button>
+        </div>
+        <div className="flex items-center justify-between gap-3 py-2">
           <span className="text-sm">Riot ответил 429 (Retry-After 12 с)</span>
           <button type="button" className="btn btn-secondary h-8 px-3" onClick={() => mock.rateLimited(12)}>
             Показать

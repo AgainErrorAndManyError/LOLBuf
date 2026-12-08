@@ -60,18 +60,17 @@ export function AccountBar() {
       </nav>
 
       <div className="ml-auto flex shrink-0 items-center gap-1">
-        <button
-          type="button"
-          onClick={() => setSearchOpen(true)}
-          aria-haspopup="dialog"
-          className={cx(
-            'flex h-9 w-60 items-center gap-2 rounded-[8px] border px-3 text-sm transition-colors',
-            searchOpen ? 'border-brass/60 bg-raised text-ink' : 'border-line bg-ground text-ink-3 hover:border-ink-4 hover:text-ink-2',
-          )}
-        >
-          <Search size={15} strokeWidth={2.25} />
-          Найти игрока по Riot ID
-        </button>
+        <Tip label="Найти игрока" side="bottom" off={searchOpen}>
+          <button
+            type="button"
+            onClick={() => setSearchOpen(true)}
+            aria-haspopup="dialog"
+            aria-label="Найти игрока по Riot ID"
+            className={cx('flex size-9 items-center justify-center rounded-[8px] transition-colors', searchOpen ? 'bg-raised text-ink' : 'text-ink-3 hover:bg-raised hover:text-ink')}
+          >
+            <Search size={18} strokeWidth={2} />
+          </button>
+        </Tip>
         <StatusButton />
         <Tip label="Настройки" side="bottom">
           <button
@@ -141,55 +140,46 @@ function AccountTab({
   );
 }
 
-/** Поиск игрока: диалог по центру с размытым фоном, два поля Riot ID и недавно открытые профили. */
+/** Поиск игрока: диалог по центру, Riot ID одним полем и недавно открытые профили. */
 function SearchDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { recentSearches, openForeign, selectOwn } = useUi();
   return (
-    <Modal open={open} onClose={onClose} title="Найти игрока">
-      <div className="p-5">
-        <h2 className="text-lg font-semibold">Найти игрока</h2>
-        <p className="mt-1 mb-4 text-sm text-ink-2">Чужой профиль откроется отдельной вкладкой в верхней полосе, свой аккаунт — просто переключится.</p>
-        <RiotIdForm
-          autoFocus
-          submitLabel="Найти"
-          pendingLabel="Ищем…"
-          secondary={
-            <button type="button" className="btn btn-ghost" onClick={onClose}>
-              Закрыть
-            </button>
-          }
-          onFound={(a) => {
-            if (a.isOwn) selectOwn(a.puuid);
-            else openForeign(toForeignRef(a));
-            onClose();
-          }}
-        />
-        {recentSearches.length > 0 && (
-          <div className="mt-4 border-t border-line-soft pt-3">
-            <h3 className="mb-1 text-xs text-ink-3">Недавно открывали</h3>
-            <ul>
-              {recentSearches.map((r) => (
-                <li key={r.puuid}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      openForeign(r);
-                      onClose();
-                    }}
-                    className="flex w-full items-center gap-2.5 rounded-[6px] px-2 py-1.5 text-left text-sm hover:bg-raised"
-                  >
-                    <img src={profileIcon(r.profileIconId)} alt="" className="size-6 rounded-full" />
-                    <span className="truncate">
-                      {r.gameName}
-                      <span className="text-ink-3">#{r.tagLine}</span>
-                    </span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-      </div>
+    <Modal open={open} onClose={onClose} title="Найти игрока" width={500}>
+      <RiotIdForm
+        autoFocus
+        submitLabel="Найти"
+        pendingLabel="Ищем…"
+        onFound={(a) => {
+          if (a.isOwn) selectOwn(a.puuid);
+          else openForeign(toForeignRef(a));
+          onClose();
+        }}
+      />
+      {recentSearches.length > 0 && (
+        <div className="mt-4 border-t border-line-soft pt-3">
+          <h3 className="mb-1 text-xs font-medium text-ink-3">Недавно открывали</h3>
+          <ul className="-mx-2">
+            {recentSearches.map((r) => (
+              <li key={r.puuid}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    openForeign(r);
+                    onClose();
+                  }}
+                  className="flex h-9 w-full items-center gap-2.5 rounded-[6px] px-2 text-left text-sm transition-colors hover:bg-raised"
+                >
+                  <img src={profileIcon(r.profileIconId)} alt="" className="size-6 rounded-full bg-raised" draggable={false} />
+                  <span className="truncate">
+                    {r.gameName}
+                    <span className="text-ink-3">#{r.tagLine}</span>
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </Modal>
   );
 }

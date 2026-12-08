@@ -424,6 +424,10 @@ export interface AppSettingsDto {
   closeToTray: boolean;
   autostart: boolean;
   startHidden: boolean;
+  /** Про крестик уже спрашивали (при первом закрытии окна). */
+  closeAsked: boolean;
+  /** Про автозапуск с Windows уже спрашивали. */
+  autostartAsked: boolean;
   autostartError?: string | null;
 }
 

@@ -169,9 +169,9 @@ interface RowSize {
 }
 
 const SIZES: Record<'s' | 'm' | 'l', RowSize> = {
-  s: { role: 16, champ: 36, loadout: 17, emblem: 18, tile: 22, name: 'text-sm', rank: 'text-xs', wr: 'text-sm' },
-  m: { role: 18, champ: 44, loadout: 21, emblem: 22, tile: 26, name: 'text-base', rank: 'text-sm', wr: 'text-base' },
-  l: { role: 20, champ: 50, loadout: 24, emblem: 24, tile: 30, name: 'text-md', rank: 'text-sm', wr: 'text-md' },
+  s: { role: 16, champ: 36, loadout: 17, emblem: 18, tile: 26, name: 'text-sm', rank: 'text-xs', wr: 'text-sm' },
+  m: { role: 18, champ: 44, loadout: 21, emblem: 22, tile: 32, name: 'text-base', rank: 'text-sm', wr: 'text-base' },
+  l: { role: 20, champ: 50, loadout: 24, emblem: 24, tile: 36, name: 'text-md', rank: 'text-sm', wr: 'text-md' },
 };
 
 export const sizeFor = (rowH: number, st: StripStyle = STRIP_DEFAULT) => {

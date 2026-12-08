@@ -11,6 +11,7 @@ import { Welcome } from '../features/accounts/Welcome';
 import { LcuAccountBanner } from '../features/accounts/LcuPanel';
 import { Titlebar } from '../components/Titlebar';
 import { SettingsScreen } from '../features/settings/SettingsScreen';
+import { ShellPrompts } from '../features/settings/ShellPrompts';
 import { useAccounts, useBackendEvents } from './queries';
 import { ScrollContext } from './scroll';
 import { useSubjectPuuid, useUi } from './store';
@@ -71,6 +72,7 @@ export function App() {
       </ScrollContext.Provider>
       </div>
       <SettingsScreen />
+      <ShellPrompts />
     </div>
   );
 }

@@ -10,9 +10,9 @@ type Problem = { field: RiotIdProblem['field'] | null; message: string };
 /**
  * Riot ID двумя полями: [имя] # [тег] и поиск. Общая часть для «Найти игрока», «Добавить аккаунт» и приветствия.
  * - Enter в имени переводит в тег, Enter в теге ищет. «#» в имени тоже переводит в тег — в имени его не бывает.
- * - Вставка «Aluna#11111» или «Aluna-11111» в любое поле раскладывается по полям и сразу ищет.
+ * - Вставка «Имя#тег» или «Имя-тег» в любое поле раскладывается по полям и сразу ищет.
  * - Backspace в пустом теге возвращает в имя.
- * size="lg" — крупные поля с кнопкой в той же строке (экран приветствия).
+ * Обе части — один блок с линией снизу. size="lg" — крупнее, с кнопкой в той же строке (экран приветствия).
  */
 export function RiotIdForm({
   submitLabel,
@@ -66,7 +66,7 @@ export function RiotIdForm({
       if (message) setProblem({ field: null, message });
     } catch (err) {
       if (err instanceof ApiError && err.code === 'KEY_EXPIRED')
-        setProblem({ field: null, message: 'Ключ API истёк — поиск недоступен. Обновите .env и нажмите «Перечитать».' });
+        setProblem({ field: null, message: 'Ключ Riot API истёк — поиск недоступен. Замените ключ в настройках.' });
       else if (err instanceof ApiError && err.code === 'RATE_LIMITED')
         setProblem({ field: null, message: 'Упёрлись в лимит запросов Riot — попробуйте через минуту.' });
       else setProblem({ field: null, message: 'Не удалось связаться с Riot API. Попробуйте ещё раз.' });
@@ -101,11 +101,11 @@ export function RiotIdForm({
   };
 
   const lg = size === 'lg';
-  const field = cx('field', lg && 'h-12 px-4 text-md');
-  const hint = problem?.message ?? 'Можно вставить целиком: Aluna#11111 или Aluna-11111';
+  // Поле без своей рамки: обе части Riot ID стоят в одном блоке с линией снизу (как в Material).
+  const input = cx('h-full min-w-0 bg-transparent text-ink outline-none placeholder:text-ink-4', lg ? 'text-lg' : 'text-md');
 
   const submit = (
-    <button type="submit" className={cx('btn btn-primary min-w-28', lg && 'h-12 px-5 text-base')} disabled={pending}>
+    <button type="submit" className={cx('btn btn-primary min-w-28', lg && 'h-11 px-5 text-base')} disabled={pending}>
       {pending && <LoaderCircle size={15} className="animate-spin-slow" />}
       {pending ? pendingLabel : submitLabel}
     </button>
@@ -119,12 +119,25 @@ export function RiotIdForm({
         void search(gameName, tagLine);
       }}
     >
-      <fieldset>
-        <legend className={cx('mb-1.5 text-sm text-ink-2', lg && 'sr-only')}>Riot ID</legend>
-        <div className={cx('flex items-center', lg ? 'gap-2.5' : 'gap-2')}>
+      <fieldset className={cx(lg && 'flex items-end gap-4')}>
+        <legend className="sr-only">Riot ID: имя и тег</legend>
+        <div
+          onMouseDown={(e) => {
+            // Щелчок по пустому месту блока (не по полю) — фокус в имя.
+            if (e.target === e.currentTarget) {
+              e.preventDefault();
+              nameRef.current?.focus();
+            }
+          }}
+          className={cx(
+            'group relative flex min-w-0 flex-1 cursor-text items-center gap-1.5 border-b transition-colors duration-200',
+            lg ? 'h-12' : 'h-11',
+            problem ? 'border-loss' : 'border-line hover:border-ink-4',
+          )}
+        >
           <input
             ref={nameRef}
-            className={cx(field, 'min-w-0 flex-1')}
+            className={cx(input, 'flex-1')}
             aria-label="Имя игрока"
             placeholder="Имя игрока"
             value={gameName}
@@ -143,12 +156,12 @@ export function RiotIdForm({
               }
             }}
           />
-          <span aria-hidden className={cx('shrink-0 font-semibold text-ink-3 select-none', lg ? 'text-xl' : 'text-lg')}>
+          <span aria-hidden className={cx('shrink-0 font-medium text-ink-4 select-none', lg ? 'text-lg' : 'text-md')}>
             #
           </span>
           <input
             ref={tagRef}
-            className={cx(field, lg ? 'w-28' : 'w-[88px]', 'shrink-0')}
+            className={cx(input, lg ? 'w-24' : 'w-20', 'shrink-0 text-ink-2')}
             aria-label="Тег"
             placeholder="тег"
             value={tagLine}
@@ -169,18 +182,25 @@ export function RiotIdForm({
               }
             }}
           />
-          {lg && submit}
+          <span className="shrink-0 rounded-[4px] border border-line-soft px-1.5 text-2xs leading-[18px] font-semibold text-ink-3 select-none" title="Сервер">
+            EUW
+          </span>
+          {/* Линия фокуса раскрывается от центра. */}
+          <span
+            aria-hidden
+            className={cx(
+              'pointer-events-none absolute inset-x-0 -bottom-px h-0.5 origin-center scale-x-0 transition-transform duration-300 ease-[cubic-bezier(0.25,1,0.5,1)] group-focus-within:scale-x-100',
+              problem ? 'bg-loss' : 'bg-brass',
+            )}
+          />
         </div>
+        {lg && submit}
       </fieldset>
-      <p
-        id={`${id}-hint`}
-        role={problem ? 'alert' : undefined}
-        className={cx('mt-1.5 min-h-5 text-xs', problem ? 'text-loss' : 'text-ink-3', lg && 'mt-2.5 text-center text-sm')}
-      >
-        {hint}
+      <p id={`${id}-hint`} role={problem ? 'alert' : undefined} className={cx('mt-2 min-h-5 text-xs text-loss', lg && 'text-sm')}>
+        {problem?.message}
       </p>
       {!lg && (
-        <div className="mt-3 flex justify-end gap-2">
+        <div className="mt-2 flex justify-end gap-2">
           {secondary}
           {submit}
         </div>

@@ -17,10 +17,12 @@ export function ProfileHeader({ puuid }: { puuid: string }) {
   return (
     <header className="flex flex-wrap items-center justify-between gap-x-10 gap-y-6 pt-6 pb-5">
       <Identity profile={profile} />
-      {/* Ранг и винрейт, под ними — кнопки профиля на сайтах статистики */}
-      <div className="flex flex-col items-end gap-3">
+      {/* Ранг; кнопки профиля на сайтах статистики — под ним, поверх потока: высоту шапки не меняют */}
+      <div className="relative">
         <HeaderRank entry={profile.solo ?? profile.flex} />
-        <SiteLinks account={profile.account} />
+        <div className="absolute top-full right-0 mt-5">
+          <SiteLinks account={profile.account} />
+        </div>
       </div>
     </header>
   );

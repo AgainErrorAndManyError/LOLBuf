@@ -67,13 +67,13 @@ export function SettingsScreen() {
         closing ? 'pointer-events-none animate-settings-out' : 'animate-settings-in',
       )}
     >
-      <nav aria-label="Разделы настроек" className="flex w-64 shrink-0 flex-col border-r border-line-soft bg-abyss">
-        <h2 className="flex h-14 shrink-0 items-center px-6 text-md font-semibold">Настройки</h2>
-        <ul ref={navRef} className="relative flex flex-col gap-0.5 px-3">
+      <nav aria-label="Разделы настроек" className="flex w-56 shrink-0 flex-col border-r border-line-soft bg-abyss">
+        <h2 className="flex h-14 shrink-0 items-center px-5 text-md font-semibold">Настройки</h2>
+        <ul ref={navRef} className="relative flex flex-col gap-0.5 px-2.5">
           {box && (
             <li
               aria-hidden
-              className="pointer-events-none absolute inset-x-3 rounded-[8px] bg-raised ring-1 ring-brass/50 ring-inset transition-[top,height] duration-300 ease-[cubic-bezier(0.25,1,0.5,1)]"
+              className="pointer-events-none absolute inset-x-2.5 rounded-[8px] bg-raised ring-1 ring-brass/50 ring-inset transition-[top,height] duration-300 ease-[cubic-bezier(0.25,1,0.5,1)]"
               style={{ top: box.top, height: box.height }}
             />
           )}
@@ -102,15 +102,15 @@ export function SettingsScreen() {
       </nav>
 
       <div className="min-w-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
-        <div key={active.id} className="mx-auto max-w-[780px] animate-rise px-10 pt-8 pb-20">
+        <div key={active.id} className="max-w-[1040px] animate-rise pt-8 pr-24 pb-20 pl-[72px]">
           <header className="mb-8 pr-12">
             <h1 className="text-xl font-semibold text-balance">{active.label}</h1>
-            <p className="mt-1 text-sm text-ink-3">{active.description}</p>
+            {active.description && <p className="mt-1 text-base text-ink-3">{active.description}</p>}
           </header>
           {sections.length > 0 ? (
             <div className="divide-y divide-line-soft">
               {sections.map(({ id, component: Section }) => (
-                <div key={id} id={`settings-${id}`} className="flex flex-col gap-8 py-8 first:pt-0">
+                <div key={id} id={`settings-${id}`} className="flex flex-col gap-9 py-9 first:pt-0">
                   <Section />
                 </div>
               ))}

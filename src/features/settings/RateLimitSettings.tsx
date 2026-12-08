@@ -47,7 +47,7 @@ export function RateLimitSettings() {
   return (
     <SettingsGroup
       title="Лимиты запросов"
-      hint={`Сколько запросов LolBuff отправляет к Riot API. У Personal API Key — 20 в секунду и 100 за 2 минуты. Если Riot в ответах сообщает более строгие лимиты, действуют они. Сейчас: ${s.ratesFromSettings ? 'из настроек' : s.envPath ? 'из .env или по умолчанию' : 'по умолчанию'}.`}
+      hint={`Сколько запросов LolBuff отправляет к Riot API. У Personal API Key — 20 в секунду и 100 за 2 минуты. Если Riot в ответах сообщает более строгие лимиты, действуют они. Сейчас: ${s.ratesFromSettings ? 'свои значения' : 'по умолчанию'}.`}
     >
       <form
         className="flex flex-wrap items-end gap-3"

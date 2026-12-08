@@ -12,14 +12,14 @@ export function SettingsGroup({ title, hint, aside, children }: { title: string;
     <section aria-labelledby={id}>
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0">
-          <h3 id={id} className="text-base font-semibold text-ink">
+          <h3 id={id} className="text-md font-semibold text-ink">
             {title}
           </h3>
-          {hint && <p className="mt-1 max-w-[68ch] text-sm text-pretty text-ink-3">{hint}</p>}
+          {hint && <div className="mt-1.5 max-w-[72ch] text-base text-pretty text-ink-3">{hint}</div>}
         </div>
         {aside}
       </div>
-      {children && <div className="mt-3">{children}</div>}
+      {children && <div className="mt-4">{children}</div>}
     </section>
   );
 }

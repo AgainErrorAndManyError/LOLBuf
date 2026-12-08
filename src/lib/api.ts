@@ -420,6 +420,9 @@ export function onAccountRebound(cb: (e: { from: string; to: string }) => void):
 // ——— Только для макета ———
 
 export const mock = {
+  requestClose() {
+    for (const cb of closeListeners) cb();
+  },
   setKeyExpired(v: boolean) {
     db.flags.keyExpired = v;
     emitStatus();
@@ -515,6 +518,25 @@ export async function setAppSettings(settings: AppSettingsDto): Promise<AppSetti
   await local();
   Object.assign(mockSettings.appSettings, settings);
   return { ...mockSettings.appSettings };
+}
+
+const closeListeners = new Set<() => void>();
+
+/** Крестик окна нажат впервые: бэкенд не закрылся и ждёт ответа (`closeMain`). В макете — кнопка в «Макете». */
+export function onCloseRequested(cb: () => void): () => void {
+  if (IN_TAURI) return subscribe('close-requested', cb);
+  closeListeners.add(cb);
+  return () => closeListeners.delete(cb);
+}
+
+/** Ответ на вопрос о крестике: закрыть или спрятать окно по сохранённому выбору; proceed: false — не закрывать. */
+export async function closeMain(proceed: boolean): Promise<void> {
+  if (IN_TAURI) await call('close_main', { proceed });
+}
+
+/** Открыть папку данных в Проводнике. */
+export async function openDataDir(): Promise<void> {
+  if (IN_TAURI) await call('open_data_dir');
 }
 
 /** Версия и папка данных — для «О программе». */

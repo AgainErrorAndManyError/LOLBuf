@@ -1,7 +1,8 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Eye, EyeOff } from 'lucide-react';
+import { ExternalLink, Eye, EyeOff } from 'lucide-react';
 import { useEffect, useId, useState, type FormEvent } from 'react';
-import { forgetApiKey, getApiSettings, onApiStatus, reloadEnv, saveApiKey } from '../../lib/api';
+import { forgetApiKey, getApiSettings, onApiStatus, saveApiKey } from '../../lib/api';
+import { openExternal } from '../../lib/openExternal';
 import { cx } from '../../lib/cx';
 import { plural } from '../../lib/format';
 import type { ApiSettingsDto, KeySaveDto } from '../../lib/types';
@@ -16,6 +17,8 @@ export function useApiSettings() {
   useEffect(() => onApiStatus(() => qc.invalidateQueries({ queryKey: ['api-settings'] })), [qc]);
   return useQuery({ queryKey: ['api-settings'], queryFn: getApiSettings, staleTime: 0, refetchOnMount: 'always' });
 }
+
+const RIOT_PORTAL = 'https://developer.riotgames.com/';
 
 const REASON_TEXT = {
   missing: 'ключа нет',
@@ -86,8 +89,16 @@ export function ApiKeySettings() {
       title="Ключ Riot API"
       hint={
         <>
-          Personal API Key с developer.riotgames.com. Новый ключ сразу проверяется одним запросом к Riot и хранится в Диспетчере учётных
-          данных Windows, а не в файле.
+          <p>
+            Riot API — официальный сервис Riot Games: из него LolBuff берёт матчи, ранги и текущую игру. Для доступа нужен личный ключ — войдите
+            аккаунтом Riot на{' '}
+            <button type="button" className="inline-flex items-center gap-0.5 font-medium text-brass hover:underline" onClick={() => openExternal(RIOT_PORTAL).catch(() => {})}>
+              developer.riotgames.com
+              <ExternalLink size={12} aria-hidden />
+            </button>{' '}
+            и скопируйте ключ из личного кабинета. Ключ разработчика действует сутки, постоянный Personal API Key выдают по заявке.
+          </p>
+          <p className="mt-1.5">Новый ключ сразу проверяется одним запросом к Riot и хранится в Диспетчере учётных данных Windows, а не в файле.</p>
         </>
       }
     >
@@ -137,38 +148,28 @@ export function ApiKeySettings() {
   );
 }
 
-/** Какой ключ работает сейчас, откуда он и что с ним. Удаление из настроек — с подтверждением в той же строке. */
+/** Какой ключ работает сейчас и что с ним. Удаление — с подтверждением в той же строке. */
 function CurrentKey({ s }: { s: ApiSettingsDto }) {
   const qc = useQueryClient();
   const [confirming, setConfirming] = useState(false);
-  const [busy, setBusy] = useState<'forget' | 'reload' | null>(null);
+  const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
 
   const expired = s.keyStatus === 'expired';
   const tone = s.keySource === 'none' ? 'off' : expired ? 'bad' : 'ok';
   const title = s.keySource === 'none' ? 'Ключ не задан' : `Ключ ···${s.keyHint ?? ''}`;
-  const status = s.keySource === 'none' ? 'Без ключа LolBuff показывает только сохранённые данные.' : expired ? REASON_TEXT[s.keyReason ?? 'forbidden'] : 'работает';
-  const source =
-    s.keySource === 'settings'
-      ? `В настройках · Диспетчер учётных данных Windows, запись «${s.credentialTarget}»`
-      : s.keySource === 'env'
-        ? `Из файла .env${s.envPath ? ` · ${s.envPath}` : ''} — запасной вариант для разработки`
-        : 'Ни в настройках, ни в .env ключа нет';
+  const status = s.keySource === 'none' ? 'без ключа видны только сохранённые данные' : expired ? REASON_TEXT[s.keyReason ?? 'forbidden'] : 'работает';
 
-  const run = async (what: 'forget' | 'reload') => {
-    setBusy(what);
+  const forget = async () => {
+    setBusy(true);
     setFailed(null);
     try {
-      if (what === 'forget') qc.setQueryData(['api-settings'], await forgetApiKey());
-      else {
-        await reloadEnv();
-        await qc.invalidateQueries({ queryKey: ['api-settings'] });
-      }
+      qc.setQueryData(['api-settings'], await forgetApiKey());
       setConfirming(false);
     } catch (e) {
       setFailed(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusy(null);
+      setBusy(false);
     }
   };
 
@@ -177,15 +178,14 @@ function CurrentKey({ s }: { s: ApiSettingsDto }) {
       {confirming ? (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
           <p className="min-w-0 flex-1 text-sm">
-            Удалить ключ из настроек?{' '}
-            <span className="text-ink-3">{s.envKeyUsable ? 'Дальше будет работать ключ из .env.' : 'Ключа в .env нет — запросы к Riot остановятся.'}</span>
+            Удалить ключ? <span className="text-ink-3">Без ключа LolBuff не сможет обновлять данные.</span>
           </p>
           <div className="flex gap-1.5">
-            <button type="button" className="btn h-8 bg-loss px-3 text-white hover:bg-loss/85" disabled={busy !== null} autoFocus onClick={() => run('forget')}>
-              {busy === 'forget' && <Spinner size={13} />}
+            <button type="button" className="btn h-8 bg-loss px-3 text-white hover:bg-loss/85" disabled={busy} autoFocus onClick={forget}>
+              {busy && <Spinner size={13} />}
               Удалить
             </button>
-            <button type="button" className="btn btn-ghost h-8 px-3" disabled={busy !== null} onClick={() => setConfirming(false)}>
+            <button type="button" className="btn btn-ghost h-8 px-3" disabled={busy} onClick={() => setConfirming(false)}>
               Отмена
             </button>
           </div>
@@ -193,24 +193,13 @@ function CurrentKey({ s }: { s: ApiSettingsDto }) {
       ) : (
         <div className="flex items-center gap-3">
           <StateDot tone={tone} />
-          <div className="min-w-0 flex-1">
-            <p className="text-sm">
-              <span className={cx('font-medium', s.keySource !== 'none' && 'font-mono')}>{title}</span>
-              <span className={cx(expired ? 'text-loss' : 'text-ink-3')}> — {status}</span>
-            </p>
-            <p className="mt-0.5 truncate text-xs text-ink-3" title={source}>
-              {source}
-            </p>
-          </div>
+          <p className="min-w-0 flex-1 text-sm">
+            <span className={cx('font-medium', s.keySource !== 'none' && 'font-mono')}>{title}</span>
+            <span className={cx(expired ? 'text-loss' : 'text-ink-3')}> — {status}</span>
+          </p>
           {s.keySource === 'settings' && (
             <button type="button" className="btn btn-ghost h-8 shrink-0 px-3" onClick={() => setConfirming(true)}>
               Удалить
-            </button>
-          )}
-          {s.keySource !== 'settings' && (
-            <button type="button" className="btn btn-secondary h-8 shrink-0 px-3" disabled={busy !== null} onClick={() => run('reload')}>
-              {busy === 'reload' && <Spinner size={13} />}
-              Перечитать .env
             </button>
           )}
         </div>

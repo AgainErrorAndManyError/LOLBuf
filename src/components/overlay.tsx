@@ -1,4 +1,5 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from 'react';
+import { X } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { cx } from '../lib/cx';
 import { usePresence } from './misc';
@@ -130,26 +131,70 @@ export function Popover({
   );
 }
 
-/** Модальный диалог на нативном <dialog>: фокус, Esc и фон — от браузера. Фон под диалогом размыт. */
-export function Modal({ open, onClose, title, children }: { open: boolean; onClose: () => void; title: string; children: ReactNode }) {
+/**
+ * Модальный диалог на нативном <dialog>: фокус и ловушка фокуса — от браузера. Сверху заголовок и крестик.
+ * Открывается и закрывается плавно: на Esc и клик по фону сначала играет анимация, потом диалог закрывается.
+ */
+export function Modal({
+  open,
+  onClose,
+  title,
+  children,
+  width = 400,
+}: {
+  open: boolean;
+  onClose: () => void;
+  title: string;
+  children: ReactNode;
+  width?: number;
+}) {
   const ref = useRef<HTMLDialogElement>(null);
+  const { mounted, closing } = usePresence(open, 170);
   useEffect(() => {
     const d = ref.current;
     if (!d) return;
-    if (open && !d.open) d.showModal();
-    if (!open && d.open) d.close();
-  }, [open]);
+    if (mounted && !closing && !d.open) {
+      d.showModal();
+      // showModal ставит фокус на первый элемент — крестик. Полю ввода он нужнее: Enter не должен закрывать окно.
+      d.querySelector<HTMLElement>('input, textarea, select')?.focus();
+    }
+    if (!mounted && d.open) d.close();
+  }, [mounted, closing]);
   return (
     <dialog
       ref={ref}
-      onClose={onClose}
+      // Esc: не даём браузеру закрыть сразу — закроем после анимации.
+      onCancel={(e) => {
+        e.preventDefault();
+        onClose();
+      }}
       onMouseDown={(e) => {
         if (e.target === ref.current) onClose();
       }}
       aria-label={title}
-      className="m-auto w-[min(440px,calc(100vw-32px))] rounded-[12px] border border-line bg-panel p-0 text-ink shadow-[0_24px_64px_rgb(0_0_0/0.55)] open:animate-reveal backdrop:backdrop-blur-[6px]"
+      data-closing={closing || undefined}
+      style={{ '--modal-w': `${width}px` } as CSSProperties}
+      className={cx(
+        'm-auto w-[min(var(--modal-w),calc(100vw-32px))] rounded-[12px] border border-line bg-panel p-0 text-ink shadow-[0_24px_64px_rgb(0_0_0/0.55)]',
+        closing ? 'pointer-events-none animate-modal-out' : 'animate-modal-in',
+      )}
     >
-      {open && children}
+      {mounted && (
+        <div className="p-5">
+          <header className="mb-4 flex items-center justify-between gap-3">
+            <h2 className="text-lg font-semibold">{title}</h2>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Закрыть"
+              className="-mr-1.5 flex size-8 items-center justify-center rounded-[8px] text-ink-3 transition-colors hover:bg-raised hover:text-ink"
+            >
+              <X size={17} strokeWidth={2.25} />
+            </button>
+          </header>
+          {children}
+        </div>
+      )}
     </dialog>
   );
 }
@@ -188,9 +233,15 @@ export function Switch({
         aria-describedby={hint ? `${id}-h` : undefined}
         disabled={disabled}
         onClick={() => onChange(!checked)}
-        className={cx('relative mt-0.5 h-5 w-9 shrink-0 rounded-full transition-colors', checked ? 'bg-brass' : 'bg-line')}
+        className={cx('relative mt-0.5 h-5 w-9 shrink-0 rounded-full transition-colors duration-200', checked ? 'bg-brass' : 'bg-line')}
       >
-        <span className={cx('absolute top-0.5 left-0.5 size-4 rounded-full bg-ink transition-transform duration-150', checked && 'translate-x-4')} />
+        {/* Включён — тёмный кружок на акценте: у чёрной темы акцент почти белый, светлый кружок на нём не виден. */}
+        <span
+          className={cx(
+            'absolute top-0.5 left-0.5 size-4 rounded-full transition-[translate,background-color] duration-200 ease-[cubic-bezier(0.25,1,0.5,1)]',
+            checked ? 'translate-x-4 bg-abyss' : 'bg-ink',
+          )}
+        />
       </button>
     </label>
   );

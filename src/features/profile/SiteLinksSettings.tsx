@@ -1,4 +1,5 @@
 import { Switch } from '../../components/overlay';
+import { SettingsGroup } from '../settings/ui';
 import { PROFILE_SITES, profileUrl } from '../../lib/profileSites';
 import { SITE_ICONS, useSiteLinks } from './useSiteLinks';
 
@@ -7,10 +8,8 @@ export function SiteLinksSettings() {
   const hidden = useSiteLinks((s) => s.hidden);
   const setShown = useSiteLinks((s) => s.setShown);
   return (
-    <section className="mt-4">
-      <h3 className="text-sm font-medium text-ink-2">Профиль на сайтах</h3>
-      <p className="mt-0.5 text-xs text-ink-3">Кнопки в шапке профиля открывают его в браузере.</p>
-      <ul className="mt-1 divide-y divide-line-soft">
+    <SettingsGroup title="Профиль на сайтах" hint="Кнопки в шапке профиля открывают того же игрока на сайтах статистики в браузере.">
+      <ul className="max-w-[560px] divide-y divide-line-soft">
         {PROFILE_SITES.map((s) => {
           const host = new URL(profileUrl(s.id, 'Имя', 'тег')).host.replace(/^www\./, '');
           return (
@@ -28,6 +27,6 @@ export function SiteLinksSettings() {
           );
         })}
       </ul>
-    </section>
+    </SettingsGroup>
   );
 }

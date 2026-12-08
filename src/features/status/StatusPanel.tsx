@@ -1,4 +1,4 @@
-import { Activity, ArrowRight } from 'lucide-react';
+import { Activity } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useAccounts } from '../../app/queries';
 import { useUi } from '../../app/store';
@@ -65,21 +65,22 @@ export function StatusButton() {
         </button>
       </Tip>
       <Popover anchor={btn.current} open={open} onClose={() => setOpen(false)} label="Состояние" align="end" className="w-[384px]">
-        <StatusPanel rate={rate} onLeave={() => setOpen(false)} />
+        <StatusPanel rate={rate} />
       </Popover>
     </>
   );
 }
 
-const WINDOW_LABEL: Record<number, string> = { 1: 'За секунду', 120: 'За 2 минуты' };
+const WINDOW_LABEL: Record<number, string> = { 1: 'В секунду', 120: 'За 2 минуты' };
 const PRIORITY_LABEL = ['клики', 'текущая игра', 'профили', 'докачка сезона'];
 
-function StatusPanel({ rate, onLeave }: { rate: RateStatusDto | null; onLeave: () => void }) {
-  const openSettings = useUi((s) => s.openSettings);
-  const go = () => {
-    onLeave();
-    openSettings('riot');
-  };
+/** Лимиты Riot считаются отдельно для каждого сервера: что через него идёт. */
+const HOSTS: Record<RateStatusDto['windows'][number]['host'], { title: string; what: string }> = {
+  europe: { title: 'Матчи', what: 'история и разбор игр' },
+  euw1: { title: 'Ранги и игра', what: 'ранги, профиль, текущая игра' },
+};
+
+function StatusPanel({ rate }: { rate: RateStatusDto | null }) {
   return (
     <div className="p-4">
       <h2 className="sr-only">Состояние</h2>
@@ -94,13 +95,9 @@ function StatusPanel({ rate, onLeave }: { rate: RateStatusDto | null; onLeave: (
             </span>
           )}
         </div>
-        <KeyLine onFix={go} />
+        <KeyProblem />
         {rate ? <RateMeters rate={rate} /> : <p className="mt-3 text-xs text-ink-3">Загружаем…</p>}
         <SeasonProgress />
-        <button type="button" onClick={go} className="mt-3 inline-flex items-center gap-1 text-xs font-medium text-ink-3 hover:text-ink">
-          Ключ и лимиты в настройках
-          <ArrowRight size={13} aria-hidden />
-        </button>
       </section>
       <div className="my-4 border-t border-line-soft" />
       <LcuSettings />
@@ -108,77 +105,75 @@ function StatusPanel({ rate, onLeave }: { rate: RateStatusDto | null; onLeave: (
   );
 }
 
-/** Ключ: работает / не принят, откуда он. Не принят — кнопка сразу в настройки. */
-function KeyLine({ onFix }: { onFix: () => void }) {
+/** Ключ показываем, только когда с ним беда: не задан или Riot его не принял. Кнопка — сразу в настройки. */
+function KeyProblem() {
   const { data: s } = useApiSettings();
   const keyStatus = useUi((st) => st.keyStatus);
-  if (!s) return null;
+  const openSettings = useUi((st) => st.openSettings);
+  const missing = s?.keySource === 'none';
   const expired = keyStatus === 'expired';
-  const source = s.keySource === 'settings' ? 'из настроек' : s.keySource === 'env' ? 'из .env' : '';
-  const text =
-    s.keySource === 'none'
-      ? 'Ключ не задан'
-      : expired
-        ? s.keyReason === 'unauthorized'
-          ? 'Ключ не принят — Riot ответил 401'
-          : 'Ключ истёк — Riot ответил 403'
-        : `Ключ ···${s.keyHint ?? ''} работает`;
+  if (!missing && !expired) return null;
+  const text = missing ? 'Ключ Riot API не задан' : s?.keyReason === 'unauthorized' ? 'Ключ не принят — Riot ответил 401' : 'Ключ истёк — Riot ответил 403';
   return (
-    <div className={cx('mt-2.5 flex items-center gap-2.5 rounded-[8px] px-3 py-2', expired || s.keySource === 'none' ? 'bg-loss-tint' : 'bg-ground')}>
-      <StateDot tone={s.keySource === 'none' || expired ? 'bad' : 'ok'} />
-      <p className="min-w-0 flex-1 text-sm">
-        {text}
-        {source && <span className="text-ink-3"> · {source}</span>}
-      </p>
-      {(expired || s.keySource === 'none') && (
-        <button type="button" className="btn btn-primary h-7 shrink-0 px-2.5 text-xs" onClick={onFix}>
-          Ввести ключ
-        </button>
-      )}
+    <div className="mt-2.5 flex items-center gap-2.5 rounded-[8px] bg-loss-tint px-3 py-2">
+      <StateDot tone="bad" />
+      <p className="min-w-0 flex-1 text-sm">{text}</p>
+      <button type="button" className="btn btn-primary h-7 shrink-0 px-2.5 text-xs" onClick={() => openSettings('riot')}>
+        Ввести ключ
+      </button>
     </div>
   );
 }
 
-/** Заполненность окон лимита: полоса, занято / лимит, очередь и пауза Retry-After. */
-/** Лимиты Riot считаются отдельно для каждого региона маршрутизации. */
-const HOST_LABEL: Record<RateStatusDto['windows'][number]['host'], string> = { europe: 'Матчи', euw1: 'Ранги и игра' };
-
+/** Заполненность окон лимита по серверам: полоса, занято / лимит, очередь и пауза Retry-After. */
 function RateMeters({ rate }: { rate: RateStatusDto }) {
   const queued = rate.queued.reduce((a, b) => a + b, 0);
+  const hosts = [...new Set(rate.windows.map((w) => w.host))];
   return (
     <div className="mt-3">
-      <dl className="space-y-2">
-        {rate.windows.map((w) => {
-          const share = w.limit > 0 ? Math.min(1, w.used / w.limit) : 0;
-          return (
-            <div key={`${w.host}-${w.windowSecs}`} className="grid grid-cols-[136px_1fr_64px] items-center gap-3">
-              <dt className="text-xs text-ink-2">
-                {HOST_LABEL[w.host]}: {(WINDOW_LABEL[w.windowSecs] ?? `за ${w.windowSecs} с`).toLowerCase()}
-              </dt>
-              <dd className="h-1.5 overflow-hidden rounded-full bg-line" aria-hidden>
-                <span
-                  className={cx(
-                    'block h-full rounded-full transition-[width,background-color] duration-300 ease-out',
-                    share >= 1 ? 'bg-loss' : share >= 0.8 ? 'bg-brass' : 'bg-win',
-                  )}
-                  style={{ width: `${share * 100}%` }}
-                />
-              </dd>
-              <dd className="text-right text-xs text-ink-2 tabular-nums">
-                {w.used}
-                <span className="text-ink-4"> / {w.limit}</span>
-              </dd>
+      <div className="space-y-3">
+        {hosts.map((h) => (
+          <dl key={h}>
+            <div className="mb-1.5 flex items-baseline gap-2">
+              <dt className="text-sm font-medium text-ink">{HOSTS[h].title}</dt>
+              <dd className="truncate text-xs text-ink-3">{HOSTS[h].what}</dd>
             </div>
-          );
-        })}
-      </dl>
+            {rate.windows
+              .filter((w) => w.host === h)
+              .map((w) => {
+                const share = w.limit > 0 ? Math.min(1, w.used / w.limit) : 0;
+                return (
+                  <div key={w.windowSecs} className="grid grid-cols-[88px_1fr_64px] items-center gap-3 py-0.5">
+                    <dt className="text-xs text-ink-2">{WINDOW_LABEL[w.windowSecs] ?? `За ${w.windowSecs} с`}</dt>
+                    <dd className="h-1.5 overflow-hidden rounded-full bg-line" aria-hidden>
+                      <span
+                        className={cx(
+                          'block h-full rounded-full transition-[width,background-color] duration-300 ease-out',
+                          share >= 1 ? 'bg-loss' : share >= 0.8 ? 'bg-brass' : 'bg-win',
+                        )}
+                        style={{ width: `${share * 100}%` }}
+                      />
+                    </dd>
+                    <dd className="text-right text-xs text-ink-2 tabular-nums">
+                      {w.used}
+                      <span className="text-ink-4"> / {w.limit}</span>
+                    </dd>
+                  </div>
+                );
+              })}
+          </dl>
+        ))}
+      </div>
+      <p className="mt-2.5 text-xs text-pretty text-ink-3">
+        Riot считает запросы отдельно по двум серверам, у каждого свой лимит. Полоса заполнилась — следующие запросы ждут в очереди.
+      </p>
       {rate.blockedSecs > 0 && (
         <p role="status" className="mt-2.5 flex items-center gap-2 text-xs text-brass">
           <StateDot tone="wait" />
           Пауза по Retry-After: ещё {rate.blockedSecs} {plural(rate.blockedSecs, ['секунда', 'секунды', 'секунд'])}. Запросы продолжатся сами.
         </p>
       )}
-      <p className="mt-2.5 text-xs text-ink-3">
+      <p className="mt-1.5 text-xs text-ink-3">
         {queued === 0
           ? 'Очередь пуста.'
           : `В очереди ${queued}: ${rate.queued
