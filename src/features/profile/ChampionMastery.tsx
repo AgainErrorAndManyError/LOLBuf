@@ -4,7 +4,6 @@ import { useChampionMastery } from '../../app/queries';
 import { ChampIcon } from '../../components/GameImg';
 import { Collapse, PanelTitle, Skeleton, TimeAgo } from '../../components/misc';
 import { cx } from '../../lib/cx';
-import { num } from '../../lib/format';
 import { championName } from '../../lib/staticData';
 import type { ChampionMasteryDto } from '../../lib/types';
 
@@ -12,36 +11,28 @@ const SHOWN = 7;
 
 /**
  * Мастерство чемпионов — для чужих профилей вместо чемпионов сезона и стиля игры.
- * Один запрос к Riot (Champion-Mastery-V4), без скачивания матчей. Очки — за всё время, без винрейта и KDA.
+ * Один запрос к Riot (Champion-Mastery-V4), без скачивания матчей. Порядок — по очкам (как отдаёт Riot),
+ * но на экране только чемпион, когда на нём играли последний раз и уровень мастерства.
  */
 export function ChampionMastery({ puuid }: { puuid: string }) {
   const [all, setAll] = useState(false);
   const { data, isError } = useChampionMastery(puuid);
   const list = data ?? [];
-  const max = list[0]?.points ?? 1;
 
   const renderRow = (m: ChampionMasteryDto) => (
     <li key={m.championId} className="grid grid-cols-[32px_minmax(0,1fr)_auto] items-center gap-3 px-4 py-2 hover:bg-raised/50">
       <ChampIcon id={m.championId} size={32} />
       <div className="min-w-0">
-        <div className="flex items-baseline gap-2">
-          <span className="truncate text-sm font-semibold" title={championName(m.championId)}>
-            {championName(m.championId)}
-          </span>
-          <span className="shrink-0 text-xs text-ink-3" title="Уровень мастерства">
-            ур. {m.level}
-          </span>
+        <div className="truncate text-sm font-semibold" title={championName(m.championId)}>
+          {championName(m.championId)}
         </div>
-        {/* Доля от лучшего чемпиона: видно, насколько игрок «моночемпион» */}
-        <span className="mt-1.5 block h-1 overflow-hidden rounded-full bg-ground" aria-hidden>
-          <span className="block h-full rounded-full bg-ink-3" style={{ width: `${Math.max(3, (m.points / max) * 100)}%` }} />
-        </span>
-      </div>
-      <div className="text-right">
-        <div className="text-sm font-semibold tabular-nums">{num(m.points)}</div>
-        <div className="text-xs text-ink-3">
+        <div className="text-xs text-ink-3" title="Последняя игра на чемпионе">
           {m.lastPlayTime > 0 ? <TimeAgo ts={m.lastPlayTime} /> : '—'}
         </div>
+      </div>
+      <div className="min-w-12 text-right" title="Уровень мастерства">
+        <div className="text-md leading-5 font-bold tabular-nums">{m.level}</div>
+        <div className="text-2xs text-ink-3">уровень</div>
       </div>
     </li>
   );

@@ -47,6 +47,10 @@
   --color-loss-tint: #2c2229;
   --color-loss-line: #43303a;
 
+  /* Ступени KDA и винрейта, как на op.gg: 3+ бирюзовый, 4+ синий (цвет побед), 5+ оранжевый. От темы не зависят. */
+  --color-kda-good: #2ec4a9;
+  --color-kda-best: #ff9a3c;
+
   --radius-panel: 10px;
   --radius-ctl: 6px;
 
