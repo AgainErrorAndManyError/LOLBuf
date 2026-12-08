@@ -1,9 +1,10 @@
 import { useQuery } from '@tanstack/react-query';
-import { ChevronRight } from 'lucide-react';
+import { ChevronRight, ExternalLink, FolderOpen, GitBranch } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
 import licenseText from '../../../LICENSE?raw';
 import { Collapse, CopyButton } from '../../components/misc';
-import { getAppInfo } from '../../lib/api';
+import { getAppInfo, openDataDir } from '../../lib/api';
+import { openExternal } from '../../lib/openExternal';
 import { cx } from '../../lib/cx';
 import { plural } from '../../lib/format';
 
@@ -12,6 +13,10 @@ interface Pkg {
   version: string;
   license: string;
 }
+
+/** Автор — из строки Copyright в LICENSE. */
+const AUTHOR = licenseText.match(/Copyright \(c\) \d{4} (.+)/)?.[1]?.trim() ?? '—';
+const REPO_URL = 'https://github.com/AgainErrorAndManyError/LOLBuf';
 
 /** Текст из README: Riot требует показывать его в приложениях на своём API дословно, по-английски. */
 const RIOT_NOTICE =
@@ -60,15 +65,36 @@ export function AboutSettings() {
             </p>
           </div>
         </div>
-        {info && (
-          <div className="mt-4 flex items-center gap-1 text-sm text-ink-3">
-            <span className="shrink-0">Папка данных:</span>
-            <span className="min-w-0 truncate font-mono text-ink-2" title={info.dataDir}>
-              {info.dataDir}
-            </span>
-            <CopyButton text={info.dataDir} label="Скопировать путь к папке данных" />
-          </div>
-        )}
+        <dl className="mt-5 grid max-w-[720px] grid-cols-[auto_1fr] items-center gap-x-6 gap-y-2.5 text-sm">
+          <dt className="text-ink-3">Автор</dt>
+          <dd className="text-ink-2">{AUTHOR}</dd>
+          <dt className="text-ink-3">Исходный код</dt>
+          <dd>
+            <button type="button" className="inline-flex items-center gap-1.5 font-medium text-brass hover:underline" onClick={() => openExternal(REPO_URL).catch(() => {})}>
+              <GitBranch size={14} aria-hidden />
+              {REPO_URL.replace('https://', '')}
+              <ExternalLink size={12} aria-hidden />
+            </button>
+          </dd>
+          {info && (
+            <>
+              <dt className="text-ink-3">Папка данных</dt>
+              <dd className="flex min-w-0 items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => openDataDir().catch(() => {})}
+                  className="group flex min-w-0 items-center gap-2 rounded-[6px] py-0.5 pr-1.5 text-left hover:bg-raised"
+                  title="Открыть папку в Проводнике"
+                >
+                  <FolderOpen size={15} className="shrink-0 text-brass" aria-hidden />
+                  <span className="min-w-0 truncate font-mono text-ink-2 group-hover:text-ink">{info.dataDir}</span>
+                </button>
+                <CopyButton text={info.dataDir} label="Скопировать путь к папке данных" />
+              </dd>
+            </>
+          )}
+        </dl>
+        <p className="mt-4 max-w-[72ch] text-sm text-ink-3">Написано с помощью ИИ-ассистента Claude (Anthropic): код, тексты и интерфейс — по замыслу и под проверкой автора.</p>
       </div>
 
       <div className="flex flex-col gap-2">

@@ -144,7 +144,7 @@ function AccountTab({
 function SearchDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { recentSearches, openForeign, selectOwn } = useUi();
   return (
-    <Modal open={open} onClose={onClose} title="Найти игрока">
+    <Modal open={open} onClose={onClose} title="Найти игрока" width={500}>
       <RiotIdForm
         autoFocus
         submitLabel="Найти"

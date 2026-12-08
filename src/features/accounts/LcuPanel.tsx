@@ -69,9 +69,6 @@ export function LcuSettings() {
         </div>
       )}
       {failed && <p className="mt-1 text-xs text-loss">Не удалось добавить: нет связи с Riot API или ключ не принят.</p>}
-      {lcu?.connected && (
-        <p className="mt-2 max-w-[68ch] text-xs text-ink-3">Начало и конец игры, LP до и после неё и роли союзников берём из клиента — без запросов к Riot API.</p>
-      )}
     </section>
   );
 }

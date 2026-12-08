@@ -45,7 +45,7 @@ export function LiveSearchSettings() {
         <Segmented
           label="Как часто проверять через Riot API"
           value={String(current)}
-          options={OPTIONS.map((o) => ({ value: String(o.secs), label: o.label, disabled: save.isPending }))}
+          options={OPTIONS.map((o) => ({ value: String(o.secs), label: o.label }))}
           onChange={(v) => Number(v) !== current && save.mutate(Number(v))}
         />
       )}

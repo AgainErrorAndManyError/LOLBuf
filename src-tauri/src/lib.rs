@@ -130,6 +130,8 @@ pub fn run() {
             commands::get_app_settings,
             commands::set_app_settings,
             commands::get_app_info,
+            commands::close_main,
+            commands::open_data_dir,
         ])
         .run(tauri::generate_context!())
         .expect("ошибка запуска LolBuff");

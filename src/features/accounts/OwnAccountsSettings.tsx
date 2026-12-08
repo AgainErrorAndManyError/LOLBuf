@@ -19,12 +19,6 @@ export function OwnAccountsSettings() {
     <SettingsGroup
       title="Мои аккаунты"
       hint="Аккаунты, за которыми LolBuff следит сам: каждый — вкладка в верхней полосе. По ним загружается вся история сезона, после каждой ранговой считается ±LP, а начало игры подхватывается автоматически. Чужие профили добавлять не нужно — их открывает поиск."
-      aside={
-        <button type="button" className="btn btn-secondary h-8 shrink-0 px-3" onClick={() => setAdding(true)}>
-          <Plus size={15} strokeWidth={2.25} />
-          Добавить
-        </button>
-      }
     >
       {accounts?.length ? (
         <ul className="max-w-[560px] divide-y divide-line-soft border-y border-line-soft">
@@ -35,6 +29,10 @@ export function OwnAccountsSettings() {
       ) : (
         <p className="text-sm text-ink-3">Своих аккаунтов пока нет.</p>
       )}
+      <button type="button" className="btn btn-secondary mt-3 h-9 px-3.5" onClick={() => setAdding(true)}>
+        <Plus size={15} strokeWidth={2.25} />
+        Добавить аккаунт
+      </button>
       <AddAccountDialog open={adding} onClose={() => setAdding(false)} />
     </SettingsGroup>
   );

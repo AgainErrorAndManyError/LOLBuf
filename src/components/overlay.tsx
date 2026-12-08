@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { cx } from '../lib/cx';
@@ -135,7 +135,19 @@ export function Popover({
  * Модальный диалог на нативном <dialog>: фокус и ловушка фокуса — от браузера. Сверху заголовок и крестик.
  * Открывается и закрывается плавно: на Esc и клик по фону сначала играет анимация, потом диалог закрывается.
  */
-export function Modal({ open, onClose, title, children }: { open: boolean; onClose: () => void; title: string; children: ReactNode }) {
+export function Modal({
+  open,
+  onClose,
+  title,
+  children,
+  width = 400,
+}: {
+  open: boolean;
+  onClose: () => void;
+  title: string;
+  children: ReactNode;
+  width?: number;
+}) {
   const ref = useRef<HTMLDialogElement>(null);
   const { mounted, closing } = usePresence(open, 170);
   useEffect(() => {
@@ -161,8 +173,9 @@ export function Modal({ open, onClose, title, children }: { open: boolean; onClo
       }}
       aria-label={title}
       data-closing={closing || undefined}
+      style={{ '--modal-w': `${width}px` } as CSSProperties}
       className={cx(
-        'm-auto w-[min(400px,calc(100vw-32px))] rounded-[12px] border border-line bg-panel p-0 text-ink shadow-[0_24px_64px_rgb(0_0_0/0.55)]',
+        'm-auto w-[min(var(--modal-w),calc(100vw-32px))] rounded-[12px] border border-line bg-panel p-0 text-ink shadow-[0_24px_64px_rgb(0_0_0/0.55)]',
         closing ? 'pointer-events-none animate-modal-out' : 'animate-modal-in',
       )}
     >

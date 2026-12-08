@@ -30,12 +30,21 @@ pub struct ShellSettings {
     pub close_to_tray: bool,
     /// При автозапуске с Windows не показывать окно — сразу в трей.
     pub start_hidden: bool,
+    /// Пользователь уже выбрал, что делает крестик (при первом закрытии окно спрашивает).
+    pub close_asked: bool,
+    /// Про автозапуск с Windows уже спросили (один раз, после первого своего аккаунта).
+    pub autostart_asked: bool,
 }
 
 impl ShellSettings {
     fn load(db: &Db) -> Self {
         let flag = |k: &str| db.setting(k).ok().flatten().is_some_and(|v| v == "1");
-        ShellSettings { close_to_tray: flag("close_to_tray"), start_hidden: flag("start_hidden") }
+        ShellSettings {
+            close_to_tray: flag("close_to_tray"),
+            start_hidden: flag("start_hidden"),
+            close_asked: flag("close_asked"),
+            autostart_asked: flag("autostart_asked"),
+        }
     }
 }
 
@@ -199,6 +208,8 @@ impl Core {
         let flag = |b: bool| if b { "1" } else { "0" };
         self.db.set_setting("close_to_tray", flag(s.close_to_tray))?;
         self.db.set_setting("start_hidden", flag(s.start_hidden))?;
+        self.db.set_setting("close_asked", flag(s.close_asked))?;
+        self.db.set_setting("autostart_asked", flag(s.autostart_asked))?;
         *self.shell.write().unwrap() = s;
         Ok(())
     }
