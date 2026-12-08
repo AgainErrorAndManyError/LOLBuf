@@ -62,6 +62,8 @@ pub fn run() {
         default_hook(info);
     }));
     tauri::Builder::default()
+        // Ссылки на профиль на op.gg и других сайтах — в системном браузере (адреса ограничены в capabilities).
+        .plugin(tauri_plugin_opener::init())
         // Иконки Data Dragon / CommunityDragon из локального кэша: http://dd.localhost/cdn/... и /cdragon/...
         .register_asynchronous_uri_scheme_protocol("dd", |ctx, request, responder| {
             let path = request.uri().path().to_string();

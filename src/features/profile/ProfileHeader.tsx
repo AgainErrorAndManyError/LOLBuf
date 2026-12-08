@@ -9,6 +9,7 @@ import { pct } from '../../lib/format';
 import { rankLabel } from '../../lib/rank';
 import { profileIcon } from '../../lib/staticData';
 import type { KeyStatus, LeagueEntryDto, ProfileDto } from '../../lib/types';
+import { SiteLinks } from './SiteLinks';
 
 export function ProfileHeader({ puuid }: { puuid: string }) {
   const { data: profile } = useProfile(puuid);
@@ -16,7 +17,11 @@ export function ProfileHeader({ puuid }: { puuid: string }) {
   return (
     <header className="flex flex-wrap items-center justify-between gap-x-10 gap-y-6 pt-6 pb-5">
       <Identity profile={profile} />
-      <HeaderRank entry={profile.solo ?? profile.flex} />
+      {/* Ранг и винрейт, под ними — кнопки профиля на сайтах статистики */}
+      <div className="flex flex-col items-end gap-3">
+        <HeaderRank entry={profile.solo ?? profile.flex} />
+        <SiteLinks account={profile.account} />
+      </div>
     </header>
   );
 }
