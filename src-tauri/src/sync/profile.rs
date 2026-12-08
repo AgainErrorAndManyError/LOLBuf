@@ -160,6 +160,10 @@ async fn sync_inner(core: &Arc<Core>, acc: &AccountRow, prio: Priority, local: O
     }
 
     let new_matches = sync_new_matches(core, puuid, prio).await?;
+    if new_matches > 0 {
+        // Новые матчи могли принести новое число версии — начало сезона по ним (если клиент LoL его не сообщил).
+        core.refresh_season(None);
+    }
 
     // Riot ID мог смениться — берём из самого свежего матча, без account-v1.
     if let Some((name, tag)) = core.db.latest_riot_id(puuid)? {

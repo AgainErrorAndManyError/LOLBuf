@@ -369,6 +369,7 @@ async fn session(core: &Arc<Core>, creds: &Credentials) -> AppResult<()> {
     if let Ok(Some(v)) = http.get::<Value>(creds, PATH_RANKED).await {
         on_ranked(core, &v);
     }
+    detect_season(core, http, creds).await;
 
     let mut rec = recorder();
     let mut on_text = |raw: &str| {
@@ -410,6 +411,43 @@ async fn session(core: &Arc<Core>, creds: &Credentials) -> AppResult<()> {
             }
             PATH_RANKED if ev.event_type != "Delete" => on_ranked(core, &ev.data),
             _ => {}
+        }
+    }
+}
+
+/// Где клиент сообщает текущий сезон и дату его начала (пробуем по порядку, только GET).
+const SEASON_PATHS: [&str; 2] = ["/lol-season/v1/season/product/LOL", "/lol-ranked/v1/splits-config"];
+
+/// Начало текущего сезона из клиента → в базу; статистика своих аккаунтов перечитывается, если дата сменилась.
+async fn detect_season(core: &Arc<Core>, http: &Http, creds: &Credentials) {
+    let now = now_ms();
+    let mut found = None;
+    for path in SEASON_PATHS {
+        match http.get::<Value>(creds, path).await {
+            Ok(Some(v)) => {
+                // Формат ответа — в лог (только имена полей): по нему видно, если Riot его поменяет.
+                let keys: Vec<&str> = v.as_object().map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
+                log::debug!("LCU {path}: поля {keys:?}");
+                if let Some(s) = crate::season_detect::parse_lcu_season(&v, now) {
+                    log::info!(
+                        "LCU: сезон {} с {} ({path})",
+                        s.season_id.map(|i| i.to_string()).unwrap_or_else(|| "?".into()),
+                        crate::season_detect::date(s.start_ms)
+                    );
+                    found = Some(s);
+                    break;
+                }
+            }
+            Ok(None) => log::debug!("LCU {path}: нет (404)"),
+            Err(e) => log::debug!("LCU {path}: {e}"),
+        }
+    }
+    if found.is_none() {
+        log::info!("LCU: начало сезона клиент не сообщил — по версиям матчей или значению по умолчанию");
+    }
+    if core.refresh_season(found) {
+        for a in core.db.own_accounts().unwrap_or_default() {
+            core.emit_profile_updated(&a.puuid);
         }
     }
 }

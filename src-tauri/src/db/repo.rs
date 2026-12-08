@@ -766,6 +766,15 @@ impl Db {
         })
     }
 
+    /// Для определения сезона: самое раннее начало матча на каждой версии → (начало, первое число версии).
+    pub fn season_version_rows(&self) -> AppResult<Vec<(i64, i64)>> {
+        self.with(|c| {
+            let mut st = c.prepare("SELECT patch, MIN(start_ts) FROM matches WHERE patch <> '' GROUP BY patch")?;
+            let rows: Vec<(String, i64)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+            Ok(rows.into_iter().filter_map(|(p, ts)| Some((ts, crate::season_detect::major(&p)?))).collect())
+        })
+    }
+
     pub fn clear_match_lp(&self, puuid: &str) -> AppResult<()> {
         self.with(|c| c.execute("DELETE FROM match_lp WHERE puuid = ?1", [puuid]).map(|_| ()))
     }

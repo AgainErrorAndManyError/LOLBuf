@@ -49,7 +49,9 @@ pub async fn startup(core: Arc<Core>) {
         Ok(n) => log::info!("перепривязано своих аккаунтов: {n}"),
         Err(e) => log::warn!("проверка PUUID после смены ключа: {e}"),
     }
-    // ±LP по новым правилам (2026-12-08): дельты, записанные раньше, могли попасть на соседний матч — пересчёт один раз.
+    // Начало сезона по сохранённому ответу клиента LoL или версиям матчей (до синков: они берут сезон).
+    core.refresh_season(None);
+        // ±LP по новым правилам (2026-12-08): дельты, записанные раньше, могли попасть на соседний матч — пересчёт один раз.
     if core.db.setting("lp_rules").ok().flatten().as_deref() != Some("2") {
         for a in core.db.own_accounts().unwrap_or_default() {
             match lp::rebuild(&core.db, &a.puuid) {

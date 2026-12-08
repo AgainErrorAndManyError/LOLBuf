@@ -9,6 +9,7 @@ pub mod emit;
 pub mod error;
 pub mod lcu;
 pub mod riot;
+pub mod season_detect;
 pub mod secret;
 pub mod service;
 pub mod shell;

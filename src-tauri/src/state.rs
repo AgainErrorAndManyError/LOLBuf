@@ -2,7 +2,7 @@
 //! Используется командами Tauri и smoke-тестом (без окна).
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -61,6 +61,8 @@ pub struct LiveEntry {
 
 /// Ключ настройки интервала автопоиска в таблице настроек.
 const SPECTATOR_SETTING: &str = "spectator_interval_secs";
+/// Сезон из клиента LoL: `<начало ms>:<номер сезона>`.
+const SEASON_LCU_SETTING: &str = "season_lcu";
 
 pub struct Core {
     pub config: RwLock<Config>,
@@ -91,6 +93,8 @@ pub struct Core {
     pub spectator_settings: Notify,
     /// Трей и автозапуск.
     pub shell: RwLock<ShellSettings>,
+    /// Начало текущего сезона (unix ms), найденное автоматически ([`crate::season_detect`]); 0 — из конфига.
+    season_start: AtomicI64,
 }
 
 impl Core {
@@ -146,6 +150,7 @@ impl Core {
             lcu: Arc::new(LcuState::default()),
             spectator_secs: AtomicU64::new(spectator_secs),
             spectator_settings: Notify::new(),
+            season_start: AtomicI64::new(0),
             shell: RwLock::new(shell),
         }))
     }
@@ -154,8 +159,40 @@ impl Core {
         self.config.read().unwrap().clone()
     }
 
+    /// Начало текущего сезона: клиент LoL → версии матчей в базе → константа / `.env` (см. [`crate::season_detect`]).
     pub fn season_start_ms(&self) -> i64 {
-        self.config.read().unwrap().season_start_ms
+        match self.season_start.load(Ordering::Relaxed) {
+            0 => self.config.read().unwrap().season_start_ms,
+            ms => ms,
+        }
+    }
+
+    /// Пересчитать начало сезона. `client` — свежий ответ клиента LoL (сохраняется в базе и переживает перезапуск).
+    /// true — дата поменялась (статистику надо перечитать).
+    pub fn refresh_season(&self, client: Option<crate::season_detect::LcuSeason>) -> bool {
+        use crate::season_detect::{choose, from_versions};
+        if let Some(c) = client {
+            let v = format!("{}:{}", c.start_ms, c.season_id.unwrap_or(0));
+            if self.db.setting(SEASON_LCU_SETTING).ok().flatten().as_deref() != Some(v.as_str()) {
+                let _ = self.db.set_setting(SEASON_LCU_SETTING, &v);
+            }
+        }
+        let stored = self
+            .db
+            .setting(SEASON_LCU_SETTING)
+            .ok()
+            .flatten()
+            .and_then(|v| v.split(':').next().and_then(|x| x.parse::<i64>().ok()))
+            .filter(|&ms| ms > 0);
+        let matches = self.db.season_version_rows().ok().and_then(|rows| from_versions(&rows));
+        let fallback = self.config.read().unwrap().season_start_ms;
+        let (ms, source) = choose(stored, matches, fallback);
+        let prev = self.season_start.swap(ms, Ordering::Relaxed);
+        let changed = prev != ms && !(prev == 0 && ms == fallback);
+        if prev != ms {
+            log::info!("начало сезона: {} ({})", crate::season_detect::date(ms), source.as_str());
+        }
+        changed
     }
 
     /// «Перечитать»: `.env` и настройки приложения заново — новый ключ и лимиты без перезапуска.
