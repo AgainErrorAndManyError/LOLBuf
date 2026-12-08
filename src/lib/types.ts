@@ -306,6 +306,47 @@ export interface ApiStatusDto {
   reason?: KeyProblem | null;
 }
 
+// ——— Клиент LoL (LCU) ———
+
+/** Фаза gameflow клиента LoL (`/lol-gameflow/v1/gameflow-phase`). None — главное меню. */
+export type LcuPhase =
+  | 'None'
+  | 'Lobby'
+  | 'Matchmaking'
+  | 'CheckedIntoTournament'
+  | 'ReadyCheck'
+  | 'ChampSelect'
+  | 'GameStart'
+  | 'FailedToLaunch'
+  | 'InProgress'
+  | 'Reconnect'
+  | 'WaitingForStats'
+  | 'PreEndOfGame'
+  | 'EndOfGame'
+  | 'TerminatedInError'
+  | (string & {});
+
+/** Кто вошёл в клиент LoL. */
+export interface LcuAccountDto {
+  /** PUUID Riot API; null — игрока не нашли (нет ключа или сети). */
+  puuid: string | null;
+  gameName: string;
+  tagLine: string;
+  profileIconId: number;
+  summonerLevel: number;
+  /** Уже в «Моих аккаунтах». */
+  own: boolean;
+}
+
+/** Состояние подключения к клиенту LoL (команда `get_lcu_status`, событие `lcu-status`). */
+export interface LcuStatusDto {
+  connected: boolean;
+  phase: LcuPhase | null;
+  account: LcuAccountDto | null;
+  /** Идущая игра (`EUW1_<id>`), пока фаза InProgress / Reconnect. */
+  gameId: string | null;
+}
+
 export interface StaticDataDto {
   version: string;
   champions: Record<number, { id: string; name: string; tags: string[] }>;

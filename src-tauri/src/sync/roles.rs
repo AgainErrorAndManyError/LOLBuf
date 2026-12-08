@@ -1,7 +1,7 @@
 //! Роли игроков в лайв-игре. В Spectator-V5 позиций нет, поэтому они угадываются для обеих команд:
 //!
-//! 1. Позиция из внешнего источника ([`PositionSource`]) закрепляется как есть. На этапе 4 таким источником станет
-//!    клиент LoL (LCU, `assignedPosition` союзников в выборе чемпионов); сейчас источников нет.
+//! 1. Позиция из внешнего источника ([`PositionSource`]) закрепляется как есть. Источник — клиент LoL
+//!    (`crate::lcu::LcuPositions`, `assignedPosition` союзников в выборе чемпионов), пока он подключён.
 //! 2. Кара — лес, без Кары в лес почти не ставим.
 //! 3. Встроенная таблица основных ролей чемпионов (`data/champion_roles.txt`) и спеллы:
 //!    Исцеление и Барьер — стрелок, Изнурение — поддержка, Телепорт — верхняя линия.
@@ -29,11 +29,20 @@ const TABLE_SCORE: [i32; 4] = [10, 5, 3, 2];
 /// Роль считается определённой, если за неё набрано хотя бы столько баллов.
 const CONFIDENT: i32 = 5;
 
-/// Внешний источник позиций. Этап 4: LCU отдаёт `assignedPosition` союзников из выбора чемпионов.
+/// Участник лайв-игры для внешнего источника позиций. PUUID — как в Spectator-V5 (Riot API) или заглушка
+/// `hidden-N` / `bot-N`; чемпион и команда нужны, потому что PUUID клиента LoL с PUUID Riot API не совпадают.
+#[derive(Debug, Clone, Copy)]
+pub struct PositionQuery<'a> {
+    pub puuid: &'a str,
+    pub team_id: i32,
+    pub champion_id: i64,
+}
+
+/// Внешний источник позиций. Клиент LoL отдаёт `assignedPosition` союзников из выбора чемпионов.
 /// Возвращает известные ему позиции участников игры: PUUID → `TOP | JUNGLE | MIDDLE | BOTTOM | UTILITY`.
 pub trait PositionSource: Send + Sync + 'static {
     fn name(&self) -> &'static str;
-    fn positions(&self, game_id: i64, puuids: &[&str]) -> HashMap<String, String>;
+    fn positions(&self, game_id: i64, players: &[PositionQuery]) -> HashMap<String, String>;
 }
 
 /// Готовые позиции из памяти: для тестов и как образец источника.
@@ -45,8 +54,8 @@ impl PositionSource for StaticPositions {
         "заданные позиции"
     }
 
-    fn positions(&self, _game_id: i64, puuids: &[&str]) -> HashMap<String, String> {
-        puuids.iter().filter_map(|p| self.0.get(*p).map(|pos| (p.to_string(), pos.clone()))).collect()
+    fn positions(&self, _game_id: i64, players: &[PositionQuery]) -> HashMap<String, String> {
+        players.iter().filter_map(|p| self.0.get(p.puuid).map(|pos| (p.puuid.to_string(), pos.clone()))).collect()
     }
 }
 
@@ -345,10 +354,10 @@ mod tests {
             mk("e4", 200, LEE_SIN, [FLASH, SMITE]),
             mk("e5", 200, GAREN, [FLASH, TELEPORT]),
         ];
-        // Источник (LCU на этапе 4) знает роли союзников: Ари и Гарен поменялись линиями.
+        // Источник (клиент LoL) знает роли союзников: Ари и Гарен поменялись линиями.
         let src = StaticPositions(HashMap::from([("a1".to_string(), "MIDDLE".to_string()), ("a3".to_string(), "TOP".to_string())]));
-        let puuids: Vec<&str> = players.iter().map(|p| p.puuid.as_str()).collect();
-        let hints = src.positions(1, &puuids);
+        let query: Vec<PositionQuery> = players.iter().map(|p| PositionQuery { puuid: &p.puuid, team_id: p.team_id, champion_id: p.champion_id }).collect();
+        let hints = src.positions(1, &query);
         let r = assign_game(&players, true, &hints);
         assert_eq!(&r[..5], &[Some("MIDDLE"), Some("JUNGLE"), Some("TOP"), Some("BOTTOM"), Some("UTILITY")]);
         assert_eq!(&r[5..], &[Some("UTILITY"), Some("BOTTOM"), Some("MIDDLE"), Some("JUNGLE"), Some("TOP")]);

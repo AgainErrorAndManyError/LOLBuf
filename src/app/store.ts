@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import type { AccountDto, KeyStatus, QueueFilter } from '../lib/types';
+import type { AccountDto, KeyStatus, LcuStatusDto, QueueFilter } from '../lib/types';
 
 export type Tab = 'stats' | 'live';
 
@@ -13,7 +13,7 @@ export interface ForeignRef {
 }
 
 interface UiState {
-  /** Выбранный свой аккаунт. Пока в localStorage, на этапе 2 — settings.selected_puuid в SQLite. */
+  /** Выбранный свой аккаунт (localStorage; бэкенд хранит его же в settings.selected_puuid). Клиент LoL выбирает сам. */
   selectedPuuid: string | null;
   foreign: ForeignRef | null;
   viewingForeign: boolean;
@@ -24,6 +24,10 @@ interface UiState {
   keyStatus: KeyStatus;
   /** Растёт, когда в макете перезапускают загрузку истории лайв-игры. */
   liveEpoch: number;
+  /** Клиент LoL: подключение, фаза, аккаунт (событие `lcu-status`). */
+  lcu: LcuStatusDto | null;
+  /** Аккаунты из клиента, которые предлагали добавить и получили «Не сейчас». */
+  dismissedLcu: string[];
 
   selectOwn: (puuid: string) => void;
   /** Своих аккаунтов не осталось. */
@@ -37,6 +41,8 @@ interface UiState {
   bumpLiveEpoch: () => void;
   /** PUUID игрока сменился (ключ Riot другого проекта): заменить старый на новый. */
   rebindPuuid: (from: string, to: string) => void;
+  setLcu: (s: LcuStatusDto) => void;
+  dismissLcu: (puuid: string) => void;
 }
 
 export const useUi = create<UiState>()(
@@ -52,6 +58,8 @@ export const useUi = create<UiState>()(
       expanded: {},
       keyStatus: 'ok',
       liveEpoch: 0,
+      lcu: null,
+      dismissedLcu: [],
 
       selectOwn: (puuid) => set({ selectedPuuid: puuid, viewingForeign: false, expanded: {} }),
       clearOwn: () => set({ selectedPuuid: null, viewingForeign: false, tab: 'stats', expanded: {} }),
@@ -81,10 +89,12 @@ export const useUi = create<UiState>()(
           foreign: s.foreign?.puuid === from ? { ...s.foreign, puuid: to } : s.foreign,
           recentSearches: s.recentSearches.map((r) => (r.puuid === from ? { ...r, puuid: to } : r)),
         })),
+      setLcu: (lcu) => set({ lcu }),
+      dismissLcu: (puuid) => set((s) => ({ dismissedLcu: [...s.dismissedLcu.filter((p) => p !== puuid), puuid].slice(-20) })),
     }),
     {
       name: 'lolbuff.ui',
-      partialize: (s) => ({ selectedPuuid: s.selectedPuuid, recentSearches: s.recentSearches }),
+      partialize: (s) => ({ selectedPuuid: s.selectedPuuid, recentSearches: s.recentSearches, dismissedLcu: s.dismissedLcu }),
     },
   ),
 );
@@ -96,4 +106,9 @@ export function useSubjectPuuid(): string | null {
 
 export function toForeignRef(a: AccountDto): ForeignRef {
   return { puuid: a.puuid, gameName: a.gameName, tagLine: a.tagLine, profileIconId: a.profileIconId };
+}
+
+/** Клиент LoL подключён и в него вошёл этот игрок (PUUID Riot API). */
+export function lcuTracks(lcu: LcuStatusDto | null, puuid: string | null): boolean {
+  return !!lcu?.connected && !!puuid && lcu.account?.puuid === puuid;
 }

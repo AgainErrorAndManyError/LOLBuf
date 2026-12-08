@@ -1,0 +1,31 @@
+{
+  "gameClient": { "observerServerIp": "", "observerServerPort": 0, "running": true, "serverIp": "192.0.2.10", "serverPort": 7123, "visible": true },
+  "gameData": {
+    "gameId": 7412345678,
+    "gameName": "",
+    "isCustomGame": false,
+    "password": "",
+    "playerChampionSelections": [
+      { "championId": 222, "selectedSkinIndex": 0, "spell1Id": 4, "spell2Id": 7, "puuid": "00000000-0000-4000-8000-00000000000a" }
+    ],
+    "queue": { "id": 420, "isRanked": true, "mapId": 11, "gameMode": "CLASSIC", "type": "RANKED_SOLO_5x5", "description": "Ranked Solo/Duo" },
+    "spectatorsAllowed": false,
+    "teamOne": [
+      { "championId": 17, "puuid": "", "selectedPosition": "", "summonerId": 0, "teamParticipantId": 1 },
+      { "championId": 11, "puuid": "", "selectedPosition": "", "summonerId": 0, "teamParticipantId": 2 },
+      { "championId": 7, "puuid": "", "selectedPosition": "", "summonerId": 0, "teamParticipantId": 3 },
+      { "championId": 51, "puuid": "", "selectedPosition": "", "summonerId": 0, "teamParticipantId": 4 },
+      { "championId": 53, "puuid": "", "selectedPosition": "", "summonerId": 0, "teamParticipantId": 5 }
+    ],
+    "teamTwo": [
+      { "championId": 86, "puuid": "00000000-0000-4000-8000-000000000001", "selectedPosition": "TOP", "summonerId": 1000002, "teamParticipantId": 6 },
+      { "championId": 64, "puuid": "00000000-0000-4000-8000-000000000002", "selectedPosition": "JUNGLE", "summonerId": 1000003, "teamParticipantId": 7 },
+      { "championId": 103, "puuid": "00000000-0000-4000-8000-000000000003", "selectedPosition": "MIDDLE", "summonerId": 1000004, "teamParticipantId": 8 },
+      { "championId": 222, "puuid": "00000000-0000-4000-8000-00000000000a", "selectedPosition": "BOTTOM", "summonerId": 1000001, "teamParticipantId": 9 },
+      { "championId": 412, "puuid": "00000000-0000-4000-8000-000000000005", "selectedPosition": "UTILITY", "summonerId": 1000005, "teamParticipantId": 10 }
+    ]
+  },
+  "gameDodge": { "dodgeIds": [], "phase": "None", "state": "Invalid" },
+  "map": { "gameMode": "CLASSIC", "id": 11, "name": "Summoner's Rift" },
+  "phase": "InProgress"
+}

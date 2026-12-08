@@ -123,3 +123,9 @@ pub async fn reload_env(core: Ctx<'_>) -> Res<ApiStatusDto> {
 pub async fn get_backend_status(core: Ctx<'_>) -> Res<BackendStatusDto> {
     Ok(service::backend_status(&core))
 }
+
+/// Клиент LoL: подключён ли, фаза игры, кто вошёл (событие `lcu-status` — при каждом изменении).
+#[tauri::command]
+pub async fn get_lcu_status(core: Ctx<'_>) -> Res<LcuStatusDto> {
+    Ok(core.lcu.status())
+}

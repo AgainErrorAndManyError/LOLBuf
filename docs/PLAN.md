@@ -93,6 +93,20 @@ LCU-модуль (`src-tauri/src/lcu/`) не создаём, но события
 - Ошибки: баннер ключа различает «нет ключа» / 401 / 403; при 429 — баннер с отсчётом Retry-After (событие `rate-limited`).
 - Spectator featured-games личному ключу закрыт (403): игры для проверки ищутся через league-v4 challenger + spectator (`smoke -- live`).
 
+## Клиент LoL (этап 4, 2026-12-07)
+Только чтение: GET и подписки WebSocket, без POST/PUT/PATCH, без оверлея и Live Client Data API (порт 2999).
+- `lcu/discover.rs`: порт и токен из командной строки `LeagueClientUx.exe` (`--app-port`, `--remoting-auth-token`), запасной путь — lockfile (папка exe, `--install-directory`, `product_settings.yaml`, `C:\Riot Games\League of Legends`). Клиента нет — тихая проверка раз в 5 с; перезапуск клиента — новое подключение.
+- `lcu/conn.rs`: TLS только с корнем Riot «LoL Game Engineering Certificate Authority» (вшит строкой; системные корни выключены, имя `127.0.0.1` проверяется), WAMP-подписки на gameflow-phase, champ-select session, current-summoner, current-ranked-stats.
+- `lcu/model.rs`: фазы и автомат `Flow` (ChampSelect → снимок LP «до»; InProgress → «игра началась»; WaitingForStats / PreEndOfGame / EndOfGame или Lobby после игры → «игра закончилась»), разбор выбора чемпионов и рангов. Образцы JSON с фейковыми id — `lcu/samples/`.
+- Аккаунт: PUUID клиента ≠ PUUID Riot API (тот зашифрован под ключ) → сопоставление по Riot ID. Свой — выбирается сам, новый — баннер «Добавить в мои / Не сейчас».
+- Пока клиент подключён, опрос spectator (2 мин) выключен; без клиента возвращается. События двух источников сводит журнал (`Ledger`) в `sync/events.rs`.
+- Снимки LP «до» и «после» — из `/lol-ranked/v1/current-ranked-stats` (0 запросов к Riot). После игры: проверка, что W+L выросло относительно снимка до матча, иначе league-v4. Снимок с меньшим W+L, чем свежий, пропускается (league-v4 запаздывает и не должен откатить LP).
+- Профиль своего аккаунта из клиента: уровень, иконка и ранги без summoner-v4 и league-v4 (`profile::LocalData`).
+- Роли союзников: `myTeam[].assignedPosition` → `LcuPositions` (PositionSource), сопоставление по чемпиону в команде. Позиции пришли, когда игра уже открыта, — `live-status` всем, у кого она в кэше; роли пересчитываются из кэша spectator без нового запроса.
+- UI: индикатор в рамке окна, блок «Клиент League of Legends» в настройках, тексты вкладки «Текущая игра». Макет: переключатели «Клиент LoL: Нет / Свой / Новый».
+- release-сборка пишет лог в `%APPDATA%\LolBuff\lolbuff.log` (консоли нет); `.env` ищется рядом с exe.
+- Проверка: `cargo run --example smoke -- lcu [сек]` (`LOLBUFF_LCU_RECORD=<файл>` — сырые события WS).
+
 ## Этапы
 0. **Локальные инструменты разработки** (скилы дизайна) — настраиваются вне репозитория.
 1. **Макет (без Rust).** Vite + React + TS + Tailwind, тестовые данные в `src/mocks`. Экраны:
@@ -112,7 +126,7 @@ LCU-модуль (`src-tauri/src/lcu/`) не создаём, но события
    - Команды Tauri вместо моков.
    - Вместо LCU — опрос spectator и снимки league-v4 (раздел «Без клиента LoL»).
 3. **Лайв-игра и полировка (без LCU).** `sync/live` с порядком загрузки и эвристикой ролей, баннер ошибок ключа и лимитов, `tauri build` → установщик NSIS / portable exe.
-4. **LCU — отложено до установки LoL на ПК.** Определение залогиненного аккаунта, gameflow-события вместо опроса spectator, снимки LP через `lol-ranked`, роли союзников из выбора пиков (`assignedPosition`), мгновенное обновление после игры.
+4. **LCU** (раздел «Клиент LoL»). Определение залогиненного аккаунта, gameflow-события вместо опроса spectator, снимки LP через `lol-ranked`, роли союзников из выбора пиков (`assignedPosition`), мгновенное обновление после игры.
 
 ## Проверка
 - **Этап 1:** `npm run dev` и просмотр во встроенной панели браузера. Проверяю все экраны, раскрытие карточек и переключение аккаунтов. Скриншоты отдаю тебе.

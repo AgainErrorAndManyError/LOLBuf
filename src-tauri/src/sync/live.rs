@@ -5,8 +5,8 @@
 //!   кэше нет, догружаются параллельно на P1; по каждому игроку UI получает событие `live-player`.
 //! - [`forms_state`]: полоски «последние 10 игр». Порядок — [`load_order`]: игроки грузятся по одному
 //!   (match-ids + только те матчи, которых нет в SQLite), каждый — событием `live-form`. Загрузка идёт на P1 и
-//!   уступает P0 (см. резерв P1 в планировщике). Раз в 90 с воркер проверяет, идёт ли ещё игра: spectator 404 —
-//!   загрузка отменяется. Одновременно грузится одна игра — та, что открыта в UI последней; остальные на паузе.
+//!   уступает P0 (см. резерв P1 в планировщике). Раз в 90 с воркер проверяет, идёт ли ещё игра: spectator 404
+//!   (или клиент LoL сказал, что игра кончилась) — загрузка отменяется. Одновременно грузится одна игра — та, что открыта в UI последней; остальные на паузе.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -266,6 +266,9 @@ impl LiveHub {
 
 // ——— Участники ———
 
+/// Игра по клиенту LoL уже идёт, а spectator её ещё не отдал: спрашивать снова не чаще.
+pub const LCU_RECHECK: Duration = Duration::from_secs(10);
+
 /// Кнопка «Проверить» не чаще раза в 5 с: повторные нажатия берут только что полученный ответ.
 const FORCE_MIN: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -273,7 +276,24 @@ const FORCE_MIN: std::time::Duration = std::time::Duration::from_secs(5);
 /// `force` — проверка по кнопке: кэш старше 5 с не используется (1 запрос к Riot).
 pub async fn get_live_game(core: &Arc<Core>, puuid: &str, force: bool) -> AppResult<Option<LiveGameDto>> {
     let puuid = core.db.canonical(puuid)?;
-    let fresh = if force { FORCE_MIN } else { LIVE_FRESH };
+    // Игрок в клиенте LoL: клиент точно знает, идёт ли игра.
+    let lcu = core.lcu.tracked_game(&puuid);
+    if lcu == Some(None) && !force {
+        return Ok(None);
+    }
+    let fresh = if force {
+        FORCE_MIN
+    } else {
+        let waiting = |e: &crate::state::LiveEntry| match (&lcu, &e.game) {
+            // Клиент говорит «игра идёт», а spectator её ещё не видел — ответ «нет игры» живёт 10 с, а не 60.
+            (Some(Some(mid)), g) => g.as_ref().is_none_or(|g| match_id_of(g) != *mid),
+            _ => false,
+        };
+        match core.live.lock().unwrap().get(&puuid) {
+            Some(e) if waiting(e) => LCU_RECHECK,
+            _ => LIVE_FRESH,
+        }
+    };
     let cached = core.live.lock().unwrap().get(&puuid).filter(|e| e.fetched_at.elapsed() < fresh).map(|e| e.game.clone());
     let (game, fetched) = match cached {
         Some(g) => (g, false),
@@ -306,12 +326,13 @@ fn pick_rank(entries: &[LeagueEntryDto]) -> Option<LeagueEntryDto> {
     entries.iter().find(|e| e.queue == "RANKED_SOLO_5x5").or_else(|| entries.iter().find(|e| e.queue == "RANKED_FLEX_SR")).cloned()
 }
 
-/// Позиции из подключённых внешних источников (этап 4 — LCU).
-fn external_positions(core: &Core, g: &CurrentGame) -> HashMap<String, String> {
-    let puuids: Vec<&str> = g.participants.iter().filter_map(|p| p.puuid.as_deref()).filter(|p| !p.is_empty()).collect();
+/// Позиции из подключённых внешних источников (клиент LoL: союзники из выбора чемпионов).
+fn external_positions(core: &Core, game_id: i64, players: &[roles::GamePlayer]) -> HashMap<String, String> {
+    let query: Vec<roles::PositionQuery> =
+        players.iter().map(|p| roles::PositionQuery { puuid: &p.puuid, team_id: p.team_id, champion_id: p.champion_id }).collect();
     let mut out = HashMap::new();
     for src in core.position_sources.read().unwrap().iter() {
-        for (puuid, pos) in src.positions(g.game_id, &puuids) {
+        for (puuid, pos) in src.positions(game_id, &query) {
             if roles::position_index(&pos).is_some() {
                 out.entry(puuid).or_insert(pos);
             }
@@ -336,7 +357,11 @@ fn build_dto(core: &Arc<Core>, subject: &str, g: &CurrentGame) -> (LiveGameDto, 
         })
         .collect();
     let classic = g.map_id == 11 || (g.map_id == 0 && matches!(g.game_mode.as_str(), "" | "CLASSIC"));
-    let positions = roles::assign_game(&players, classic, &external_positions(core, g));
+    let hints = external_positions(core, g.game_id, &players);
+    if !hints.is_empty() {
+        log::info!("лайв-игра {}: позиции из клиента LoL — {} игроков", match_id_of(g), hints.len());
+    }
+    let positions = roles::assign_game(&players, classic, &hints);
 
     let (inflight, failed) = {
         let st = core.live_hub.st.lock().unwrap();
@@ -613,8 +638,12 @@ async fn worker(core: Arc<Core>) {
     }
 }
 
-/// Идёт ли игра: свежий ответ spectator из кэша (опрос, вкладка) или новый запрос (P1).
+/// Идёт ли игра: клиент LoL (если субъект в нём), свежий ответ spectator из кэша (опрос, вкладка)
+/// или новый запрос (P1).
 async fn still_live(core: &Arc<Core>, job: &Job) -> AppResult<bool> {
+    if let Some(game) = core.lcu.tracked_game(&job.subject) {
+        return Ok(game.as_deref() == Some(job.game_id.as_str()));
+    }
     let entry = core.live.lock().unwrap().get(&job.subject).cloned();
     if let Some(e) = entry.filter(|e| e.fetched_at.elapsed() < RECHECK) {
         return Ok(e.game.as_ref().is_some_and(|g| match_id_of(g) == job.game_id));

@@ -29,6 +29,7 @@ import type {
   MatchPageDto,
   PlayStyleDto,
   ChampionMasteryDto,
+  LcuStatusDto,
   ProfileDto,
   QueueFilter,
   RankDto,
@@ -131,7 +132,9 @@ export async function lookupRiotId(gameName: string, tagLine: string): Promise<A
 export async function addAccount(puuid: string): Promise<AccountDto> {
   if (IN_TAURI) return call('add_account', { puuid });
   await local();
-  return db.addOwn(puuid);
+  const a = db.addOwn(puuid);
+  if (mockLcu.account?.puuid === puuid) setMockLcu({ ...mockLcu, account: { ...mockLcu.account, own: true } });
+  return a;
 }
 
 /** Убрать из «Моих аккаунтов». Скачанные матчи остаются в базе, профиль открывается как чужой. */
@@ -139,6 +142,7 @@ export async function removeAccount(puuid: string): Promise<void> {
   if (IN_TAURI) return call('remove_account', { puuid });
   await local();
   db.removeOwn(puuid);
+  if (mockLcu.account?.puuid === puuid) setMockLcu({ ...mockLcu, account: { ...mockLcu.account, own: false } });
 }
 
 export async function getAccount(puuid: string): Promise<AccountDto> {
@@ -298,9 +302,32 @@ export async function reloadEnv(): Promise<ApiStatusDto> {
   return { keyStatus: 'ok' };
 }
 
+// ——— Клиент LoL (LCU) ———
+
+const lcuListeners = new Set<(s: LcuStatusDto) => void>();
+let mockLcu: LcuStatusDto = { connected: false, phase: null, account: null, gameId: null };
+
+function setMockLcu(s: LcuStatusDto) {
+  mockLcu = s;
+  for (const cb of lcuListeners) cb(s);
+}
+
+/** Подключён ли клиент LoL, фаза игры и кто в него вошёл. В браузере — переключатели макета. */
+export async function getLcuStatus(): Promise<LcuStatusDto> {
+  if (IN_TAURI) return call('get_lcu_status');
+  return mockLcu;
+}
+
+/** Событие `lcu-status`: клиент подключился или пропал, сменилась фаза или аккаунт. */
+export function onLcuStatus(cb: (s: LcuStatusDto) => void): () => void {
+  if (IN_TAURI) return subscribe('lcu-status', cb);
+  lcuListeners.add(cb);
+  return () => lcuListeners.delete(cb);
+}
+
 // ——— Только в Tauri: выбор аккаунта, события синхронизации ———
 
-/** Выбранный свой аккаунт — бэкенд запоминает его (settings) и опрашивает по нему spectator. */
+/** Выбранный свой аккаунт — бэкенд запоминает его (settings) и, пока клиента LoL нет, опрашивает по нему spectator. */
 export async function selectAccount(puuid: string): Promise<void> {
   if (IN_TAURI) await call('select_account', { puuid });
 }
@@ -325,12 +352,12 @@ export function onRateStatus(cb: (e: RateStatusDto) => void): () => void {
   return subscribe('rate-status', cb);
 }
 
-/** Опрос spectator увидел начало игры своего аккаунта. */
+/** Игра своего аккаунта началась: клиент LoL (фаза InProgress) или, без клиента, опрос spectator. */
 export function onGameStarted(cb: (e: { puuid: string; gameId: string }) => void): () => void {
   return subscribe('game-started', cb);
 }
 
-/** Игра своего аккаунта пропала из spectator. */
+/** Игра своего аккаунта закончилась (клиент LoL — экран итогов; без клиента — игра пропала из spectator). */
 export function onGameEnded(cb: (e: { puuid: string; gameId: string }) => void): () => void {
   return subscribe('game-ended', cb);
 }
@@ -360,6 +387,17 @@ export const mock = {
   },
   restartLiveForms(game: LiveGameDto) {
     restartLiveForms(game, db.recentGames(seedOrThrow(game.subjectPuuid)));
+  },
+  /**
+   * Клиент LoL: не найден / подключён со своим аккаунтом / подключён с аккаунтом, которого нет в «Моих».
+   * `phase` — фаза gameflow (по умолчанию главное меню).
+   */
+  setLcu(mode: 'off' | 'own' | 'new', phase: string = 'None') {
+    if (mode === 'off') return setMockLcu({ connected: false, phase: null, account: null, gameId: null });
+    const a = mode === 'own' ? db.ownAccounts()[0] : db.lookup('Kalinka', 'EUW');
+    if (!a) return;
+    const account = { puuid: a.puuid, gameName: a.gameName, tagLine: a.tagLine, profileIconId: a.profileIconId, summonerLevel: a.summonerLevel, own: db.isOwn(a.puuid) };
+    setMockLcu({ connected: true, phase, account, gameId: phase === 'InProgress' ? 'EUW1_7412345678' : null });
   },
   /** Как будто Riot ответил 429 с Retry-After. */
   rateLimited(retryAfterSecs: number) {

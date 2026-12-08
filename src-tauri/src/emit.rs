@@ -25,9 +25,9 @@ pub mod names {
     pub const SYNC_PROGRESS: &str = "sync-progress";
     /// Состояние лимитов (см. `RateStatus`).
     pub const RATE_STATUS: &str = "rate-status";
-    /// `{ puuid, gameId }` — опрос spectator увидел начало игры своего аккаунта.
+    /// `{ puuid, gameId }` — игра своего аккаунта началась (клиент LoL: фаза InProgress; без клиента — опрос spectator).
     pub const GAME_STARTED: &str = "game-started";
-    /// `{ puuid, gameId }` — игра пропала из spectator.
+    /// `{ puuid, gameId }` — игра закончилась (клиент LoL: экран итогов; без клиента — игра пропала из spectator).
     pub const GAME_ENDED: &str = "game-ended";
     /// `{ puuid, inGame }` — свежий результат spectator по игроку.
     pub const LIVE_STATUS: &str = "live-status";
@@ -41,4 +41,6 @@ pub mod names {
     pub const LIVE_FORMS_STATUS: &str = "live-forms-status";
     /// `{ retryAfterSecs, scope }` — Riot ответил 429: запросы ждут Retry-After (scope: application | method | service).
     pub const RATE_LIMITED: &str = "rate-limited";
+    /// `LcuStatusDto` — клиент LoL подключился / пропал, сменилась фаза игры или аккаунт.
+    pub const LCU_STATUS: &str = "lcu-status";
 }

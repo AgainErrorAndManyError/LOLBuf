@@ -714,6 +714,24 @@ impl Db {
         })
     }
 
+    /// Последний снимок очереди не позже `ts` (например, снимок «до игры» для матча, начавшегося в `ts`).
+    pub fn snapshot_at_or_before(&self, puuid: &str, queue: &str, ts: i64) -> AppResult<Option<Snapshot>> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT queue, tier, division, lp, wins, losses, ts FROM rank_snapshots WHERE puuid = ?1 AND queue = ?2 AND ts <= ?3
+                 ORDER BY ts DESC, id DESC LIMIT 1",
+                params![puuid, queue, ts],
+                snapshot_row,
+            )
+            .optional()
+        })
+    }
+
+    /// Начало и очередь матча (None — матча нет в базе).
+    pub fn match_start(&self, match_id: &str) -> AppResult<Option<(i64, i32)>> {
+        self.with(|c| c.query_row("SELECT start_ts, queue FROM matches WHERE match_id = ?1", [match_id], |r| Ok((r.get(0)?, r.get(1)?))).optional())
+    }
+
     /// Игры очереди, закончившиеся в (from, to] — кандидаты на ±LP между двумя снимками.
     pub fn games_ending_between(&self, puuid: &str, queue: i32, from: i64, to: i64) -> AppResult<Vec<(String, bool)>> {
         self.with(|c| {

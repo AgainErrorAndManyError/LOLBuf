@@ -5,7 +5,8 @@
 //! закончившийся между снимками, с тем же результатом. Иначе (несколько игр, додж, матч ещё не скачан) —
 //! дельты нет, карточка показывает только Победа/Поражение. Если матч докачается позже, следующий проход найдёт пару.
 //!
-//! Опрос spectator делает снимок в начале игры и после неё — тогда пара снимков обрамляет ровно эту игру.
+//! Снимки «до» и «после» игры обрамляют ровно эту игру. С клиентом LoL они бесплатные и точные: выбор чемпионов
+//! и обновление `/lol-ranked/v1/current-ranked-stats` после игры; без клиента — league-v4 по опросу spectator.
 
 use crate::db::{Db, Snapshot};
 use crate::dto::{LeagueEntryDto, LpPointDto, PeakRankDto};
@@ -34,6 +35,9 @@ fn snap_abs(s: &Snapshot) -> Option<i32> {
     abs_lp(&s.tier, s.division.as_deref(), s.lp)
 }
 
+/// Снимок с меньшим числом игр, чем последний, моложе суток — устаревший ответ (см. [`record_snapshots`]).
+const STALE_GUARD_MS: i64 = 24 * 3_600_000;
+
 /// Записать снимки рангов (только изменившиеся). Возвращает число новых снимков.
 pub fn record_snapshots(db: &Db, puuid: &str, entries: &[LeagueEntry], ts: i64) -> AppResult<usize> {
     let mut n = 0;
@@ -48,8 +52,15 @@ pub fn record_snapshots(db: &Db, puuid: &str, entries: &[LeagueEntry], ts: i64) 
             losses: e.losses,
             ts,
         };
-        let same = db.last_snapshot(puuid, queue)?.is_some_and(|l| l.tier == s.tier && l.division == s.division && l.lp == s.lp && l.wins == s.wins && l.losses == s.losses);
-        if !same {
+        let last = db.last_snapshot(puuid, queue)?;
+        let same = last.as_ref().is_some_and(|l| l.tier == s.tier && l.division == s.division && l.lp == s.lp && l.wins == s.wins && l.losses == s.losses);
+        // Источники обновляются не одновременно (клиент LoL — сразу после игры, league-v4 — бывает позже):
+        // ответ, где игр меньше, чем в свежем снимке, устарел. Сброс сезона так не спутать — он реже раза в сутки.
+        let stale = last.as_ref().is_some_and(|l| s.wins + s.losses < l.wins + l.losses && ts - l.ts < STALE_GUARD_MS);
+        if stale {
+            log::info!("снимок LP {queue} пропущен: данные старее последнего снимка");
+        }
+        if !same && !stale {
             db.insert_snapshot(puuid, &s)?;
             n += 1;
         }
@@ -173,6 +184,20 @@ mod tests {
         db.insert_match(&fake_match("EUW1_7", 420, 1_100_000, 600, me, false), b"{}").unwrap();
         assert_eq!(resolve(&db, me).unwrap(), 1);
         assert_eq!(db.match_page(me, &[420], 0, 0, 1).unwrap()[0].lp_delta, Some(-17));
+    }
+
+    #[test]
+    fn stale_source_does_not_roll_back() {
+        let db = Db::open_in_memory().unwrap();
+        let me = "me";
+        // Клиент LoL: до и после игры.
+        record_snapshots(&db, me, &[entry("GOLD", "III", 18, 31, 29)], 1_000_000).unwrap();
+        record_snapshots(&db, me, &[entry("GOLD", "III", 39, 32, 29)], 2_000_000).unwrap();
+        // league-v4 ещё не обновился — тот же ответ, что до игры: не пишем.
+        assert_eq!(record_snapshots(&db, me, &[entry("GOLD", "III", 18, 31, 29)], 2_100_000).unwrap(), 0);
+        assert_eq!(db.snapshots(me, "RANKED_SOLO_5x5").unwrap().len(), 2);
+        // Через сутки меньше игр — это уже сброс сезона, пишем.
+        assert_eq!(record_snapshots(&db, me, &[entry("SILVER", "I", 0, 0, 0)], 2_000_000 + STALE_GUARD_MS).unwrap(), 1);
     }
 
     #[test]

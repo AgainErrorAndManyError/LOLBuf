@@ -1,7 +1,7 @@
 import { keepPreviousData, QueryClient, useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import * as api from '../lib/api';
-import type { ChampionQueueGroup, LiveFormsStateDto, LiveGameDto, LivePlayerEvent, QueueFilter, RankedQueue } from '../lib/types';
+import type { AccountDto, ChampionQueueGroup, LcuStatusDto, LiveFormsStateDto, LiveGameDto, LivePlayerEvent, QueueFilter, RankedQueue } from '../lib/types';
 import { useUi } from './store';
 
 export const queryClient = new QueryClient({
@@ -137,14 +137,37 @@ const PLAYER_KEYS = ['profile', 'matches', 'recent', 'season', 'playstyle', 'lp'
  * - `profile-updated` — перечитать запросы игрока (синк, докачка сезона, конец игры);
  * - `live-status` — свежий ответ spectator: перечитать «Текущую игру» (из кэша бэкенда, без запроса к Riot);
  * - `live-player` — ранг и уровень игрока лайв-игры догружены: поправить строку без перезапроса;
- * - `game-started` — игра выбранного своего аккаунта началась: открыть его вкладку «Текущая игра»;
+ * - `game-started` — игра выбранного своего аккаунта началась (клиент LoL — сразу на InProgress): открыть его
+ *   вкладку «Текущая игра»;
  * - `account-rebound` — PUUID игрока сменился после смены ключа: заменить его в UI и перечитать всё;
- * - `api-status` ok после отказа ключа — перечитать лайв-игры: загрузка полосок, вставшая на паузу, продолжится.
+ * - `api-status` ok после отказа ключа — перечитать лайв-игры: загрузка полосок, вставшая на паузу, продолжится;
+ * - `lcu-status` — клиент LoL: свой аккаунт из клиента выбирается сам (один раз на вход в клиент), чужой —
+ *   предлагается добавить (баннер).
  */
 export function useBackendEvents() {
   useEffect(() => {
+    // Последний аккаунт, выбранный по клиенту: ручной выбор пользователя после этого не перебиваем.
+    let autoSelected: string | null = null;
+    const applyLcu = (s: LcuStatusDto) => {
+      const ui = useUi.getState();
+      ui.setLcu(s);
+      const a = s.connected ? s.account : null;
+      if (!a?.own || !a.puuid) {
+        if (!s.connected) autoSelected = null;
+        return;
+      }
+      if (a.puuid === autoSelected) return;
+      autoSelected = a.puuid;
+      if (ui.selectedPuuid === a.puuid) return;
+      // Открыт чужой профиль — не уводим с него, только меняем свой аккаунт под ним.
+      if (ui.viewingForeign) useUi.setState({ selectedPuuid: a.puuid });
+      else ui.selectOwn(a.puuid);
+      queryClient.invalidateQueries({ queryKey: ['accounts'] });
+    };
+    api.getLcuStatus().then(applyLcu, () => {});
     let keyStatus = useUi.getState().keyStatus;
     const offs = [
+      api.onLcuStatus(applyLcu),
       api.onLivePlayer(patchLivePlayer),
       api.onApiStatus(({ keyStatus: next }) => {
         if (keyStatus === 'expired' && next === 'ok') {
@@ -164,11 +187,14 @@ export function useBackendEvents() {
         queryClient.invalidateQueries();
       }),
       api.onGameStarted(({ puuid }) => {
-        // Опрос spectator идёт по выбранному своему аккаунту: его игра началась — показать её, даже если открыт чужой профиль.
+        // Игра своего аккаунта началась (клиент LoL или опрос spectator) — показать её, даже если открыт чужой профиль
+        // или выбран другой свой аккаунт: играют именно на этом.
         const ui = useUi.getState();
-        if (ui.selectedPuuid !== puuid) return;
+        const own = queryClient.getQueryData<AccountDto[]>(['accounts'])?.some((a) => a.puuid === puuid);
+        if (ui.selectedPuuid !== puuid && !own) return;
         queryClient.invalidateQueries({ queryKey: ['live', puuid] });
-        if (ui.viewingForeign) ui.closeForeign();
+        if (ui.selectedPuuid !== puuid) ui.selectOwn(puuid);
+        else if (ui.viewingForeign) ui.closeForeign();
         ui.setTab('live');
         document.getElementById('main-scroll')?.scrollTo({ top: 0 });
       }),

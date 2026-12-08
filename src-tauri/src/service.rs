@@ -49,6 +49,7 @@ pub async fn add_account(core: &Arc<Core>, puuid: &str) -> AppResult<AccountDto>
     let puuid = profile::ensure_account(core, puuid, Priority::Interactive).await?.puuid;
     let puuid = puuid.as_str();
     core.db.set_own(puuid, now_ms())?;
+    core.lcu.own_changed(core, puuid, true);
     // ±LP для нового своего аккаунта считаем со следующей игры: снимок «сейчас» сделает синхронизация.
     let c = core.clone();
     let p = puuid.to_string();
@@ -66,6 +67,7 @@ pub async fn add_account(core: &Arc<Core>, puuid: &str) -> AppResult<AccountDto>
 pub fn remove_account(core: &Arc<Core>, puuid: &str) -> AppResult<()> {
     let puuid = core.db.canonical(puuid)?;
     core.db.unset_own(&puuid)?;
+    core.lcu.own_changed(core, &puuid, false);
     if core.selected.read().unwrap().as_deref() == Some(puuid.as_str()) {
         core.selection_changed.notify_one();
     }

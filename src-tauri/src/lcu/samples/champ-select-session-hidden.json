@@ -1,0 +1,14 @@
+{
+  "gameId": 0,
+  "isCustomGame": false,
+  "localPlayerCellId": 6,
+  "myTeam": [
+    { "assignedPosition": "TOP", "cellId": 5, "championId": 24, "championPickIntent": 0, "puuid": "", "summonerId": 0, "team": 2 },
+    { "assignedPosition": "MIDDLE", "cellId": 6, "championId": 103, "championPickIntent": 0, "puuid": "00000000-0000-4000-8000-00000000000a", "summonerId": 1000001, "team": 2 },
+    { "assignedPosition": "UTILITY", "cellId": 7, "championId": 0, "championPickIntent": 147, "puuid": "", "summonerId": 0, "team": 2 },
+    { "assignedPosition": "", "cellId": 8, "championId": 64, "championPickIntent": 0, "puuid": "", "summonerId": 0, "team": 2 },
+    { "assignedPosition": "BOTTOM", "cellId": 9, "championId": 0, "championPickIntent": 0, "puuid": "", "summonerId": 0, "team": 2 }
+  ],
+  "theirTeam": [],
+  "timer": { "phase": "BAN_PICK" }
+}

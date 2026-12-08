@@ -352,8 +352,45 @@
   }
 
   .titlebar.is-blurred .titlebar-title,
-  .titlebar.is-blurred .tb-glyph {
+  .titlebar.is-blurred .tb-glyph,
+  .titlebar.is-blurred .titlebar-lcu {
     opacity: 0.55;
+  }
+
+  /* Клиент LoL: точка и подпись перед кнопками окна. Не мешает перетаскивать окно. */
+  .titlebar-lcu {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-right: 10px;
+    font-size: 11.5px;
+    white-space: nowrap;
+    pointer-events: none;
+    opacity: 0.8;
+    transition: opacity 240ms ease-out;
+  }
+
+  .titlebar-lcu-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 9999px;
+    box-shadow: inset 0 0 0 1.5px currentColor;
+    opacity: 0.5;
+    transition:
+      background-color 240ms ease-out,
+      box-shadow 240ms ease-out;
+  }
+
+  .titlebar-lcu[data-state='on'] .titlebar-lcu-dot {
+    background: var(--color-win);
+    box-shadow: 0 0 0 2px color-mix(in oklab, var(--color-win) 28%, transparent);
+    opacity: 1;
+  }
+
+  .titlebar-lcu[data-state='game'] .titlebar-lcu-dot {
+    background: var(--color-brass);
+    box-shadow: 0 0 0 2px color-mix(in oklab, var(--color-brass) 30%, transparent);
+    opacity: 1;
   }
 
   .titlebar-controls {

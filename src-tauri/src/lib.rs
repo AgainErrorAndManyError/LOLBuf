@@ -1,4 +1,4 @@
-//! LolBuff — бэкенд на Tauri 2. Этап 2: только Riot API (без клиента LoL).
+//! LolBuff — бэкенд на Tauri 2: Riot API, локальная база SQLite и клиент LoL (LCU API, только чтение).
 
 pub mod commands;
 pub mod config;
@@ -7,6 +7,7 @@ pub mod ddragon;
 pub mod dto;
 pub mod emit;
 pub mod error;
+pub mod lcu;
 pub mod riot;
 pub mod service;
 pub mod state;
@@ -27,14 +28,39 @@ impl emit::Emitter for TauriEmitter {
 }
 
 /// Логи: info для LolBuff, предупреждения для остального. `RUST_LOG` переопределяет.
+/// В release консоли нет — лог пишется в `<каталог данных>\lolbuff.log` (см. [`log_file`]).
+/// Ключ Riot и токен клиента LoL в лог не попадают.
 pub fn init_logging() {
-    let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,lolbuff=info,lolbuff_lib=info,smoke=info"))
-        .format_timestamp_millis()
-        .try_init();
+    let mut b = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,lolbuff=info,lolbuff_lib=info,smoke=info"));
+    b.format_timestamp_millis();
+    if !cfg!(debug_assertions) {
+        if let Some(f) = log_file() {
+            b.target(env_logger::Target::Pipe(Box::new(f)));
+        }
+    }
+    let _ = b.try_init();
+}
+
+/// `lolbuff.log` в каталоге данных, дописывается. Больше 5 МБ — прежний переименовывается в `lolbuff.old.log`.
+fn log_file() -> Option<std::fs::File> {
+    let dir = config::data_dir();
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join("lolbuff.log");
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > 5 * 1024 * 1024) {
+        let _ = std::fs::rename(&path, dir.join("lolbuff.old.log"));
+    }
+    std::fs::OpenOptions::new().create(true).append(true).open(path).ok()
 }
 
 pub fn run() {
     init_logging();
+    log::info!("LolBuff {} запущен", env!("CARGO_PKG_VERSION"));
+    // В release паника иначе пропадает молча (консоли нет) — пусть останется в логе.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        log::error!("сбой: {info}");
+        default_hook(info);
+    }));
     tauri::Builder::default()
         // Иконки Data Dragon / CommunityDragon из локального кэша: http://dd.localhost/cdn/... и /cdragon/...
         .register_asynchronous_uri_scheme_protocol("dd", |ctx, request, responder| {
@@ -86,6 +112,7 @@ pub fn run() {
             commands::get_api_status,
             commands::reload_env,
             commands::get_backend_status,
+            commands::get_lcu_status,
         ])
         .run(tauri::generate_context!())
         .expect("ошибка запуска LolBuff");

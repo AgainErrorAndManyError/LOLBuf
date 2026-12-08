@@ -9,6 +9,7 @@ import { cx } from '../../lib/cx';
 import { profileIcon } from '../../lib/staticData';
 import type { AccountDto, BackendStatusDto } from '../../lib/types';
 import { AppearanceSettings } from './AppearanceSettings';
+import { LcuSettings } from './LcuPanel';
 
 export function SettingsPanel({ onAddAccount }: { onAddAccount: () => void }) {
   const qc = useQueryClient();
@@ -37,6 +38,8 @@ export function SettingsPanel({ onAddAccount }: { onAddAccount: () => void }) {
         </button>
       </section>
 
+      <LcuSettings />
+
       <AppearanceSettings />
 
       {!IN_TAURI && (
@@ -49,6 +52,22 @@ export function SettingsPanel({ onAddAccount }: { onAddAccount: () => void }) {
             checked={keyStatus === 'expired'}
             onChange={(v) => mock.setKeyExpired(v)}
           />
+          <div className="flex items-center justify-between gap-3 py-2">
+            <span className="text-sm">Клиент LoL</span>
+            <div className="flex shrink-0 gap-1">
+              {(
+                [
+                  ['off', 'Нет'],
+                  ['own', 'Свой'],
+                  ['new', 'Новый'],
+                ] as const
+              ).map(([mode, label]) => (
+                <button key={mode} type="button" className="btn btn-secondary h-8 px-2.5" onClick={() => mock.setLcu(mode)}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
           <div className="flex items-center justify-between gap-3 py-2">
             <span className="text-sm">Riot ответил 429 (Retry-After 12 с)</span>
             <button type="button" className="btn btn-secondary h-8 px-3" onClick={() => mock.rateLimited(12)}>

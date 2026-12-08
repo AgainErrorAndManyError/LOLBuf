@@ -7,6 +7,9 @@
 //! cargo run --example smoke -- rekey                     после смены ключа: проверка проекта, перепривязка
 //!                                                        своих аккаунтов и синк выбранного
 //! cargo run --example smoke -- status                    что лежит в базе (0 запросов)
+//! cargo run --example smoke -- lcu [секунд]               клиент LoL (LCU): подключение, игрок, фаза, ранги и позиции
+//!                                                        из клиента; с событиями игры (снимки LP, конец игры, синк).
+//!                                                        LOLBUFF_LCU_RECORD=<файл> — записать сырые события WebSocket
 //! cargo run --example smoke -- live ["Name#Tag"]         лайв-игра: игрока или первого найденного в игре из верха
 //!                                                        ладдера (featured-games личному ключу закрыт) — роли, ранги,
 //!                                                        порядок и загрузка полосок, число запросов
@@ -146,6 +149,7 @@ async fn main() {
             assert_eq!(n2, 0);
         }
         "live" => live(&core, args.get(1).map(String::as_str)).await,
+        "lcu" => lcu(&core, args.get(1).and_then(|s| s.parse().ok()).unwrap_or(15)).await,
         // Только найти игрока с ладдера в игре (Riot ID — в строке «в игре:»), без загрузки самой игры.
         "find" => {
             find_live_player(&core).await;
@@ -281,4 +285,54 @@ async fn live(core: &Arc<Core>, riot_id: Option<&str>) {
     service::get_live_game(core, &subject, false).await.expect("повтор get_live_game");
     service::get_live_forms(core, &gref).await.expect("повтор get_live_forms");
     log::info!("ПОВТОРНОЕ ОТКРЫТИЕ: запросов {}", core.riot.request_count() - r1);
+}
+
+/// Клиент LoL: подключиться, показать каждое изменение состояния; события игры идут через общий обработчик.
+async fn lcu(core: &Arc<Core>, secs: u64) {
+    use lolbuff_lib::sync::events;
+    events::start(core, Vec::new());
+    core.add_position_source(Arc::new(lolbuff_lib::lcu::LcuPositions(core.lcu.clone())));
+    tokio::spawn(lolbuff_lib::lcu::run(core.clone()));
+    let r0 = core.riot.request_count();
+    let mut last = None;
+    let start = std::time::Instant::now();
+    while start.elapsed().as_secs() < secs {
+        let st = core.lcu.status();
+        if last.as_ref() != Some(&st) {
+            let acc = st.account.as_ref().map(|a| {
+                format!(
+                    "{}#{} (уровень {}, иконка {}, {}{})",
+                    a.game_name,
+                    a.tag_line,
+                    a.summoner_level,
+                    a.profile_icon_id,
+                    if a.own { "свой" } else { "не свой" },
+                    if a.puuid.is_some() { ", найден в Riot API" } else { ", PUUID Riot API нет" }
+                )
+            });
+            log::info!(
+                "LCU: подключён={} фаза={} игрок={} игра={}",
+                st.connected,
+                st.phase.as_deref().unwrap_or("-"),
+                acc.as_deref().unwrap_or("-"),
+                st.game_id.as_deref().unwrap_or("-")
+            );
+            if let Some(p) = st.account.as_ref().and_then(|a| a.puuid.clone()) {
+                if let Some(entries) = lolbuff_lib::lcu::ranked_for(core, &p).await {
+                    for e in &entries {
+                        log::info!("  ранг из клиента: {} {} {} {} LP, {}–{}", e.queue_type, e.tier, e.rank, e.league_points, e.wins, e.losses);
+                    }
+                    if entries.is_empty() {
+                        log::info!("  ранга нет");
+                    }
+                }
+                let sel = core.selected.read().unwrap().clone();
+                log::info!("  выбран в приложении: {}", if sel.as_deref() == Some(p.as_str()) { "этот аккаунт" } else { "другой" });
+                log::info!("  get_live_game без запроса к Riot: {:?}", core.lcu.tracked_game(&p));
+            }
+            last = Some(st);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    log::info!("LCU: запросов к Riot API за {secs} с — {}", core.riot.request_count() - r0);
 }

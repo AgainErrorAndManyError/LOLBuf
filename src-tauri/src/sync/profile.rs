@@ -24,6 +24,15 @@ pub const FIRST_PAGE: u32 = 20;
 /// Сколько матчей качаем параллельно (лимиты всё равно держит планировщик).
 const PARALLEL: usize = 4;
 
+/// Данные игрока из клиента LoL: тогда summoner-v4 и league-v4 при синхронизации не запрашиваются.
+#[derive(Debug, Default, Clone)]
+pub struct LocalData {
+    /// Иконка и уровень.
+    pub summoner: Option<(i64, i64)>,
+    /// Ранги в формате league-v4 (пусто — без ранга). None — брать из league-v4.
+    pub league: Option<Vec<crate::riot::dto::LeagueEntry>>,
+}
+
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SyncReport {
     pub new_matches: usize,
@@ -89,15 +98,25 @@ pub async fn lookup(core: &Arc<Core>, game_name: &str, tag_line: &str) -> AppRes
 /// Полная синхронизация профиля. `fresh_after` — пропустить, если профиль уже обновлён после этого момента
 /// (пока ждали блокировку, его синхронизировала другая задача).
 /// Если Riot не узнал PUUID (ключ другого проекта), игрок один раз перепривязывается по Riot ID и синк повторяется.
+/// Игрок сейчас в клиенте LoL — уровень и ранги берутся из клиента (см. [`LocalData`]).
 pub async fn sync_profile(core: &Arc<Core>, puuid: &str, prio: Priority, fresh_after: Option<i64>) -> AppResult<SyncReport> {
+    sync_with(core, puuid, prio, fresh_after, None).await
+}
+
+/// Синхронизация с готовыми данными клиента LoL (после игры: ранги уже проверены на свежесть).
+pub async fn sync_profile_local(core: &Arc<Core>, puuid: &str, prio: Priority, local: Option<LocalData>) -> AppResult<SyncReport> {
+    sync_with(core, puuid, prio, None, local).await
+}
+
+async fn sync_with(core: &Arc<Core>, puuid: &str, prio: Priority, fresh_after: Option<i64>, local: Option<LocalData>) -> AppResult<SyncReport> {
     let puuid = core.db.canonical(puuid)?;
-    match sync_once(core, &puuid, prio, fresh_after).await {
+    match sync_once(core, &puuid, prio, fresh_after, local.clone()).await {
         Err(e) if e.puuid_unknown() => {
             if core.db.account(&puuid)?.is_none() {
                 return Err(e);
             }
             match rebind::relink(core, &puuid, prio).await? {
-                Some(new) => sync_once(core, &new, prio, fresh_after).await,
+                Some(new) => sync_once(core, &new, prio, fresh_after, local).await,
                 None => Err(e),
             }
         }
@@ -105,7 +124,7 @@ pub async fn sync_profile(core: &Arc<Core>, puuid: &str, prio: Priority, fresh_a
     }
 }
 
-async fn sync_once(core: &Arc<Core>, puuid: &str, prio: Priority, fresh_after: Option<i64>) -> AppResult<SyncReport> {
+async fn sync_once(core: &Arc<Core>, puuid: &str, prio: Priority, fresh_after: Option<i64>, local: Option<LocalData>) -> AppResult<SyncReport> {
     let lock = core.sync_lock(puuid);
     let _guard = lock.lock().await;
     let acc = ensure_account(core, puuid, prio).await?;
@@ -116,7 +135,11 @@ async fn sync_once(core: &Arc<Core>, puuid: &str, prio: Priority, fresh_after: O
     }
     let req0 = core.riot.request_count();
     core.set_progress(SyncProgressDto { puuid: puuid.into(), phase: "profile".into(), running: true, ..Default::default() });
-    let res = sync_inner(core, &acc, prio).await;
+    let local = match local {
+        Some(l) => Some(l),
+        None => crate::lcu::local_data(core, puuid).await,
+    };
+    let res = sync_inner(core, &acc, prio, local).await;
     core.set_progress(SyncProgressDto { puuid: puuid.into(), phase: "profile".into(), running: false, ..Default::default() });
     let new_matches = res?;
     let requests = core.riot.request_count() - req0;
@@ -125,10 +148,13 @@ async fn sync_once(core: &Arc<Core>, puuid: &str, prio: Priority, fresh_after: O
     Ok(SyncReport { new_matches, requests, skipped: false })
 }
 
-async fn sync_inner(core: &Arc<Core>, acc: &AccountRow, prio: Priority) -> AppResult<usize> {
+async fn sync_inner(core: &Arc<Core>, acc: &AccountRow, prio: Priority, local: Option<LocalData>) -> AppResult<usize> {
     let puuid = acc.puuid.as_str();
-    // Иконка и уровень. Свежий summoner (только что нашли игрока) повторно не запрашиваем.
-    if now_ms() - acc.summoner_at > 5 * 60_000 {
+    let local = local.unwrap_or_default();
+    // Иконка и уровень: из клиента LoL или summoner-v4. Свежий summoner (только что нашли игрока) повторно не запрашиваем.
+    if let Some((icon, level)) = local.summoner {
+        core.db.update_summoner(puuid, icon, level, now_ms())?;
+    } else if now_ms() - acc.summoner_at > 5 * 60_000 {
         let s = core.riot.summoner_by_puuid(prio, puuid).await?.ok_or(AppError::NotFound)?;
         core.db.update_summoner(puuid, s.profile_icon_id, s.summoner_level, now_ms())?;
     }
@@ -142,8 +168,11 @@ async fn sync_inner(core: &Arc<Core>, acc: &AccountRow, prio: Priority) -> AppRe
         }
     }
 
-    // Ранги — после матчей: так пара снимков LP видит уже скачанный матч.
-    let entries = core.riot.league_by_puuid(prio, puuid).await?;
+    // Ранги — после матчей: так пара снимков LP видит уже скачанный матч. Из клиента LoL — без запроса.
+    let entries = match local.league {
+        Some(e) => e,
+        None => core.riot.league_by_puuid(prio, puuid).await?,
+    };
     let now = now_ms();
     core.db.save_league(puuid, &entries, now)?;
     if acc.is_own {

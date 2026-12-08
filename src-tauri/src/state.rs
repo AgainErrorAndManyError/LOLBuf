@@ -14,6 +14,7 @@ use crate::ddragon::DDragon;
 use crate::dto::SyncProgressDto;
 use crate::emit::{names, Emitter};
 use crate::error::AppResult;
+use crate::lcu::LcuState;
 use crate::riot::ratelimit::Limit;
 use crate::riot::{RiotClient, Scheduler};
 use crate::sync::events::GameEvent;
@@ -42,12 +43,14 @@ pub struct Core {
     /// Разбудить фоновую докачку сезона.
     pub backfill_wakeup: Notify,
     pub progress: Mutex<HashMap<String, SyncProgressDto>>,
-    /// Куда источники событий (опрос spectator, позже LCU) шлют «игра началась / закончилась».
+    /// Куда источники событий (клиент LoL или опрос spectator) шлют «игра началась / закончилась».
     pub events_tx: Mutex<Option<mpsc::UnboundedSender<GameEvent>>>,
     /// Загрузки лайв-игр: ранги и уровни участников, полоски «последние 10 игр».
     pub live_hub: LiveHub,
-    /// Внешние источники позиций игроков лайв-игры (этап 4: LCU, `assignedPosition` союзников).
+    /// Внешние источники позиций игроков лайв-игры (клиент LoL: `assignedPosition` союзников).
     pub position_sources: RwLock<Vec<Arc<dyn PositionSource>>>,
+    /// Подключение к клиенту LoL (LCU API).
+    pub lcu: Arc<LcuState>,
 }
 
 impl Core {
@@ -90,6 +93,7 @@ impl Core {
             events_tx: Mutex::new(None),
             live_hub: LiveHub::default(),
             position_sources: RwLock::new(Vec::new()),
+            lcu: Arc::new(LcuState::default()),
         }))
     }
 
@@ -150,7 +154,7 @@ impl Core {
         Ok(())
     }
 
-    /// Подключить источник позиций (этап 4: LCU). Его позиции закрепляются поверх эвристики ролей.
+    /// Подключить источник позиций (клиент LoL). Его позиции закрепляются поверх эвристики ролей.
     pub fn add_position_source(&self, src: Arc<dyn PositionSource>) {
         log::info!("источник позиций лайв-игры: {}", src.name());
         self.position_sources.write().unwrap().push(src);

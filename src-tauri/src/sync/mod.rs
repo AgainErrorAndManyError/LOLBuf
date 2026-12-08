@@ -19,7 +19,8 @@ use crate::state::Core;
 
 /// Что делает приложение после запуска:
 /// 1. справочник Data Dragon (в фоне);
-/// 2. опрос spectator по выбранному аккаунту;
+/// 2. клиент LoL (LCU): поиск, подключение, автовыбор аккаунта, события игры; без клиента — опрос spectator
+///    по выбранному аккаунту;
 /// 3. свои аккаунты, у которых данным больше 30 минут, — синхронизация (P2), выбранный первым;
 /// 4. фоновая докачка сезона (P3);
 /// 5. раз в секунду — состояние лимитов для UI;
@@ -41,6 +42,7 @@ pub async fn startup(core: Arc<Core>) {
         let c = core.clone();
         tokio::spawn(async move { purge_worker(c).await });
     }
+
     // Ключ могли сменить на ключ другого проекта: тогда PUUID в базе чужие (1 запрос).
     match rebind::check_key_project(&core, Priority::Profile).await {
         Ok(0) => {}
@@ -48,6 +50,9 @@ pub async fn startup(core: Arc<Core>) {
         Err(e) => log::warn!("проверка PUUID после смены ключа: {e}"),
     }
     events::start(&core, vec![Arc::new(events::SpectatorPoller)]);
+    // Клиент LoL — после обработчика событий (игра может уже идти): позиции союзников, автовыбор аккаунта, фазы игры.
+    core.add_position_source(Arc::new(crate::lcu::LcuPositions(core.lcu.clone())));
+    tokio::spawn(crate::lcu::run(core.clone()));
 
     let own = core.db.own_accounts();
     if let Err(e) = &own {

@@ -1,0 +1,16 @@
+{
+  "earnedRegaliaRewardIds": [],
+  "highestCurrentSeasonReachedTierSR": "GOLD",
+  "highestPreviousSeasonEndDivision": "IV",
+  "highestPreviousSeasonEndTier": "SILVER",
+  "highestRankedEntry": { "division": "III", "isProvisional": false, "leaguePoints": 18, "losses": 29, "queueType": "RANKED_SOLO_5x5", "tier": "GOLD", "wins": 31 },
+  "queues": [
+    { "division": "III", "highestDivision": "III", "highestTier": "GOLD", "isProvisional": false, "leaguePoints": 18, "losses": 29, "miniSeriesProgress": "", "previousSeasonEndDivision": "IV", "previousSeasonEndTier": "SILVER", "provisionalGameThreshold": 5, "provisionalGamesRemaining": 0, "queueType": "RANKED_SOLO_5x5", "ratedRating": 0, "ratedTier": "NONE", "tier": "GOLD", "warnings": null, "wins": 31 },
+    { "division": "NA", "highestDivision": "NA", "highestTier": "MASTER", "isProvisional": false, "leaguePoints": 57, "losses": 10, "miniSeriesProgress": "", "provisionalGameThreshold": 5, "provisionalGamesRemaining": 0, "queueType": "RANKED_FLEX_SR", "ratedRating": 0, "ratedTier": "NONE", "tier": "MASTER", "warnings": null, "wins": 14 },
+    { "division": "NA", "isProvisional": false, "leaguePoints": 0, "losses": 0, "queueType": "RANKED_TFT", "tier": "", "wins": 0 },
+    { "division": "NA", "isProvisional": true, "leaguePoints": 0, "losses": 0, "queueType": "RANKED_TFT_DOUBLE_UP", "tier": "NONE", "wins": 0 }
+  ],
+  "rankedRegaliaLevel": 0,
+  "seasons": { "RANKED_SOLO_5x5": { "currentSeasonEnd": 1798761599000, "currentSeasonId": 26 } },
+  "splitsProgress": {}
+}

@@ -1,7 +1,7 @@
 import { CircleAlert, LoaderCircle, Swords } from 'lucide-react';
 import { useLayoutEffect, useState } from 'react';
 import { useLiveForms, useLiveGame, useProfile } from '../../app/queries';
-import { useUi } from '../../app/store';
+import { lcuTracks, useUi } from '../../app/store';
 import { ChampIcon, Loadout } from '../../components/GameImg';
 import { Skeleton } from '../../components/misc';
 import { RankEmblem } from '../../components/Rank';
@@ -26,18 +26,39 @@ export function LiveView({ puuid }: { puuid: string }) {
   const epoch = useUi((s) => s.liveEpoch);
   const forms = useLiveForms(game, epoch);
 
+  const lcu = useUi((s) => s.lcu);
+  const inClient = lcuTracks(lcu, puuid);
+
   if (isPending) return <Skeleton className="mt-5 h-[480px] rounded-[10px]" />;
   if (!game) {
     const own = profile?.account.isOwn ?? true;
+    // Клиент LoL уже в игре, а Spectator API её ещё не отдал (обычно — до конца загрузки).
+    if (inClient && lcu?.gameId) {
+      return (
+        <div className="panel mt-5 flex flex-col items-center px-6 py-14 text-center" aria-live="polite">
+          <LoaderCircle size={28} className="animate-spin-slow text-brass" />
+          <p className="mt-3 text-md font-semibold">Игра началась — загружаем составы</p>
+          <p className="mt-1 max-w-[46ch] text-sm text-ink-3">
+            Клиент LoL сообщил о начале игры. Составы, руны и баны появятся, как только их отдаст Spectator API — обычно через несколько секунд.
+          </p>
+        </div>
+      );
+    }
+    let text: string;
+    if (!own) text = 'Проверяем через Spectator API. Если игра только началась, нажмите «Обновить» выше.';
+    else if (inClient && lcu?.phase === 'ChampSelect')
+      text = 'Идёт выбор чемпионов. Вкладка откроется сама, как только начнётся игра, а роли союзников возьмём из выбора чемпионов.';
+    else if (inClient) text = 'Клиент LoL подключён: вкладка откроется сама, как только начнётся игра — составы, руны и баны.';
+    else
+      text =
+        'Пока открыт LolBuff, он раз в 2 минуты проверяет, не началась ли игра, и сам откроет эту вкладку: составы, руны и баны. С запущенным клиентом LoL — сразу. Проверить сейчас — кнопка «Обновить» выше.';
     return (
       <div className="panel mt-5 flex flex-col items-center px-6 py-14 text-center">
         <Swords size={28} className="text-ink-3" />
-        <p className="mt-3 text-md font-semibold">{own ? 'Сейчас вы не в игре' : `${profile?.account.gameName ?? 'Игрок'} сейчас не в игре`}</p>
-        <p className="mt-1 max-w-[46ch] text-sm text-ink-3">
-          {own
-            ? 'Пока открыт LolBuff, он раз в 2 минуты проверяет, не началась ли игра, и сам откроет эту вкладку: составы, руны и баны. Проверить сразу — кнопка «Обновить» выше.'
-            : 'Проверяем через Spectator API. Если игра только началась, нажмите «Обновить» выше.'}
+        <p className="mt-3 text-md font-semibold">
+          {!own ? `${profile?.account.gameName ?? 'Игрок'} сейчас не в игре` : inClient && lcu?.phase === 'ChampSelect' ? 'Выбор чемпионов' : 'Сейчас вы не в игре'}
         </p>
+        <p className="mt-1 max-w-[46ch] text-sm text-ink-3">{text}</p>
       </div>
     );
   }

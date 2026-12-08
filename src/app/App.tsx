@@ -8,6 +8,7 @@ import { ProfileHeader } from '../features/profile/ProfileHeader';
 import { ProfileTabs } from '../features/profile/ProfileTabs';
 import { StatsView } from '../features/profile/StatsView';
 import { Welcome } from '../features/accounts/Welcome';
+import { LcuAccountBanner } from '../features/accounts/LcuPanel';
 import { Titlebar } from '../components/Titlebar';
 import { useAccounts, useBackendEvents } from './queries';
 import { ScrollContext } from './scroll';
@@ -23,7 +24,7 @@ export function App() {
 
   useBackendEvents();
 
-  // Выбранный свой аккаунт знает и бэкенд: по нему идёт опрос spectator (раз в 2 мин).
+  // Выбранный свой аккаунт знает и бэкенд: без клиента LoL по нему идёт опрос spectator (раз в 2 мин).
   useEffect(() => {
     if (selectedPuuid) selectAccount(selectedPuuid).catch(() => {});
   }, [selectedPuuid]);
@@ -42,6 +43,7 @@ export function App() {
         <main id="main-scroll" ref={setScrollEl} className="relative min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
           <div>
             <ApiBanner />
+            <LcuAccountBanner />
             <div className="mx-auto max-w-[1440px] px-4 pb-8">
               {!puuid && accounts?.length === 0 && <Welcome />}
               {puuid && (

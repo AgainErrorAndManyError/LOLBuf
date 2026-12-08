@@ -1,10 +1,15 @@
 //! События «игра началась / закончилась» для своих аккаунтов.
 //!
-//! Источник подключаемый ([`EventSource`]): сейчас это опрос spectator-v5 раз в 2 минуты по выбранному аккаунту,
-//! на этапе LCU добавится клиент LoL — он будет слать те же [`GameEvent`] в тот же канал.
-//! Обработчик один: снимок LP в начале игры; после конца — раз в 60 с ищем матч (до 10 минут),
-//! затем синхронизация профиля (новый матч, ранги, снимок LP → ±LP).
+//! Источников два, оба шлют [`GameEvent`] в один канал:
+//! - клиент LoL (LCU, `crate::lcu`): фазы gameflow, пока клиент подключён;
+//! - опрос spectator-v5 раз в 2 минуты по выбранному аккаунту ([`SpectatorPoller`]) — только когда клиента нет.
+//!
+//! Обработчик один: снимок LP в начале игры (из клиента — без запросов к Riot, иначе league-v4); после конца —
+//! раз в 60 с ищем матч (до 10 минут), затем синхронизация профиля (новый матч, ранги, снимок LP → ±LP).
+//! Повтор события по той же игре (клиент перезапустился посреди игры, оба источника увидели одно и то же)
+//! отсекается журналом последних игр.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -27,13 +32,15 @@ pub const LIVE_FRESH: Duration = Duration::from_secs(60);
 const MATCH_POLL_INTERVAL: Duration = Duration::from_secs(60);
 const MATCH_POLL_TRIES: u32 = 10;
 
+/// `match_id` — `EUW1_<gameId>`, `queue_id` — очередь, если источник её знает.
 #[derive(Debug, Clone)]
 pub enum GameEvent {
-    Started { puuid: String, game: CurrentGame },
-    Ended { puuid: String, game: CurrentGame },
+    Started { puuid: String, match_id: String, queue_id: Option<i32> },
+    Ended { puuid: String, match_id: String, queue_id: Option<i32> },
 }
 
-/// Источник событий игры. Реализации: [`SpectatorPoller`]; на этапе 4 — LCU (gameflow-phase).
+/// Источник событий игры, который запускается вместе с обработчиком: [`SpectatorPoller`].
+/// Клиент LoL (`crate::lcu::run`) живёт отдельно и шлёт события через `Core::events_tx`.
 pub trait EventSource: Send + Sync + 'static {
     fn name(&self) -> &'static str;
     fn start(self: Arc<Self>, core: Arc<Core>, tx: mpsc::UnboundedSender<GameEvent>);
@@ -67,37 +74,69 @@ pub fn apply_live(core: &Core, puuid: &str, game: Option<CurrentGame>) {
     core.emitter.emit(names::LIVE_STATUS, json!({ "puuid": puuid, "inGame": game.is_some() }));
     // Игра закончилась или сменилась — загрузка полосок по ней больше не нужна.
     core.live_hub.on_spectator(core, puuid, game.as_ref().map(match_id_of).as_deref());
+    // Игрок сейчас в клиенте LoL: начало и конец игры знает клиент, spectator только дополняет составы.
+    if core.lcu.tracks(puuid) {
+        return;
+    }
     let own = core.db.account(puuid).ok().flatten().is_some_and(|a| a.is_own);
     if !own {
         return;
     }
     let Some(tx) = core.events_tx.lock().unwrap().clone() else { return };
+    let started = |g: &CurrentGame| GameEvent::Started { puuid: puuid.into(), match_id: match_id_of(g), queue_id: g.game_queue_config_id };
+    let ended = |g: &CurrentGame| GameEvent::Ended { puuid: puuid.into(), match_id: match_id_of(g), queue_id: g.game_queue_config_id };
     let prev = prev.flatten();
     match (prev, game) {
         (None, Some(g)) => {
-            let _ = tx.send(GameEvent::Started { puuid: puuid.into(), game: g });
+            let _ = tx.send(started(&g));
         }
         (Some(p), None) => {
-            let _ = tx.send(GameEvent::Ended { puuid: puuid.into(), game: p });
+            let _ = tx.send(ended(&p));
         }
         (Some(p), Some(g)) if p.game_id != g.game_id => {
-            let _ = tx.send(GameEvent::Ended { puuid: puuid.into(), game: p });
-            let _ = tx.send(GameEvent::Started { puuid: puuid.into(), game: g });
+            let _ = tx.send(ended(&p));
+            let _ = tx.send(started(&g));
         }
         _ => {}
     }
 }
 
+/// Журнал последних игр: какие «началась» и «закончилась» уже обработаны.
+#[derive(Default)]
+struct Ledger(VecDeque<(String, bool)>);
+
+impl Ledger {
+    /// true — событие новое (и теперь записано).
+    fn first(&mut self, match_id: &str, ended: bool) -> bool {
+        if self.0.iter().any(|(m, e)| m == match_id && *e == ended) {
+            return false;
+        }
+        self.0.push_back((match_id.to_string(), ended));
+        while self.0.len() > 32 {
+            self.0.pop_front();
+        }
+        true
+    }
+}
+
 async fn handle(core: Arc<Core>, mut rx: mpsc::UnboundedReceiver<GameEvent>) {
+    let mut ledger = Ledger::default();
     while let Some(ev) = rx.recv().await {
         match ev {
-            GameEvent::Started { puuid, game } => {
-                log::info!("игра началась: {} ({})", puuid_label(&core, &puuid), match_id_of(&game));
-                core.emitter.emit(names::GAME_STARTED, json!({ "puuid": puuid, "gameId": match_id_of(&game) }));
+            GameEvent::Started { puuid, match_id, .. } => {
+                if !ledger.first(&match_id, false) {
+                    continue;
+                }
+                log::info!("игра началась: {} ({match_id})", puuid_label(&core, &puuid));
+                core.emitter.emit(names::GAME_STARTED, json!({ "puuid": puuid, "gameId": match_id }));
                 let core = core.clone();
                 tokio::spawn(async move {
-                    // Снимок LP «до игры».
-                    match core.riot.league_by_puuid(Priority::Live, &puuid).await {
+                    // Снимок LP «до игры»: из клиента LoL (бесплатно) или league-v4.
+                    let entries = match crate::lcu::ranked_for(&core, &puuid).await {
+                        Some(e) => Ok(e),
+                        None => core.riot.league_by_puuid(Priority::Live, &puuid).await,
+                    };
+                    match entries {
                         Ok(entries) => {
                             let now = now_ms();
                             let _ = core.db.save_league(&puuid, &entries, now);
@@ -107,8 +146,12 @@ async fn handle(core: Arc<Core>, mut rx: mpsc::UnboundedReceiver<GameEvent>) {
                     }
                 });
             }
-            GameEvent::Ended { puuid, game } => {
-                let match_id = match_id_of(&game);
+            GameEvent::Ended { puuid, match_id, .. } => {
+                if !ledger.first(&match_id, true) {
+                    continue;
+                }
+                // «Началась» по этой игре больше не придёт (если клиент перезапустится — не повторяем).
+                ledger.first(&match_id, false);
                 log::info!("игра закончилась: {} ({match_id}), ждём матч в Match-V5", puuid_label(&core, &puuid));
                 core.emitter.emit(names::GAME_ENDED, json!({ "puuid": puuid, "gameId": match_id }));
                 let core = core.clone();
@@ -119,6 +162,7 @@ async fn handle(core: Arc<Core>, mut rx: mpsc::UnboundedReceiver<GameEvent>) {
 }
 
 /// Раз в 60 с (до 10 минут) ищем матч, затем обновляем профиль: новый матч, ранги, снимок LP «после».
+/// Игрок в клиенте LoL — уровень и ранги берутся из клиента (summoner-v4 и league-v4 не нужны).
 async fn after_game(core: Arc<Core>, puuid: String, match_id: String) {
     for attempt in 1..=MATCH_POLL_TRIES {
         tokio::time::sleep(MATCH_POLL_INTERVAL).await;
@@ -137,7 +181,8 @@ async fn after_game(core: Arc<Core>, puuid: String, match_id: String) {
             Err(e) => log::warn!("поиск матча {match_id}: {e}"),
         }
     }
-    if let Err(e) = profile::sync_profile(&core, &puuid, Priority::Live, None).await {
+    let local = crate::lcu::post_game_data(&core, &puuid, &match_id).await;
+    if let Err(e) = profile::sync_profile_local(&core, &puuid, Priority::Live, local).await {
         log::warn!("обновление профиля после игры: {e}");
     }
 }
@@ -146,12 +191,13 @@ fn puuid_label(core: &Core, puuid: &str) -> String {
     core.db.account(puuid).ok().flatten().map(|a| a.riot_id()).unwrap_or_else(|| puuid.chars().take(8).collect())
 }
 
-/// Опрос spectator-v5 раз в 2 минуты по выбранному своему аккаунту, пока приложение открыто.
+/// Опрос spectator-v5 раз в 2 минуты по выбранному своему аккаунту, пока приложение открыто и клиент LoL
+/// не подключён (с клиентом начало и конец игры известны без запросов к Riot).
 pub struct SpectatorPoller;
 
 impl EventSource for SpectatorPoller {
     fn name(&self) -> &'static str {
-        "опрос spectator-v5 (раз в 2 мин)"
+        "опрос spectator-v5 (раз в 2 мин, когда клиент LoL не подключён)"
     }
 
     fn start(self: Arc<Self>, core: Arc<Core>, _tx: mpsc::UnboundedSender<GameEvent>) {
@@ -159,7 +205,8 @@ impl EventSource for SpectatorPoller {
             // Дать стартовой синхронизации занять очередь первой (у spectator приоритет выше, но спешить некуда).
             tokio::time::sleep(Duration::from_secs(3)).await;
             loop {
-                if let Some(puuid) = core.selected_own() {
+                let puuid = if core.lcu.connected() { None } else { core.selected_own() };
+                if let Some(puuid) = puuid {
                     let fresh = core.live.lock().unwrap().get(&puuid).is_some_and(|e| e.fetched_at.elapsed() < LIVE_FRESH);
                     if !fresh {
                         match core.riot.active_game(Priority::Live, &puuid).await {
@@ -172,8 +219,29 @@ impl EventSource for SpectatorPoller {
                 tokio::select! {
                     _ = tokio::time::sleep(SPECTATOR_INTERVAL) => {}
                     _ = core.selection_changed.notified() => {}
+                    // Клиент LoL пропал — сразу проверить игру через spectator.
+                    _ = core.lcu.changed.notified() => {}
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ledger_drops_repeats() {
+        let mut l = Ledger::default();
+        assert!(l.first("EUW1_1", false));
+        assert!(!l.first("EUW1_1", false), "клиент и spectator увидели одну игру");
+        assert!(l.first("EUW1_1", true));
+        assert!(!l.first("EUW1_1", true));
+        assert!(l.first("EUW1_2", false));
+        for i in 0..40 {
+            l.first(&format!("EUW1_x{i}"), false);
+        }
+        assert!(l.0.len() <= 32);
     }
 }

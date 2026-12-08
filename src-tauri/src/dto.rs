@@ -351,6 +351,35 @@ pub struct ApiStatusDto {
     pub reason: Option<&'static str>,
 }
 
+// ——— Клиент LoL (LCU) ———
+
+/// Состояние подключения к клиенту LoL: индикатор в рамке окна и настройках, автовыбор аккаунта.
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LcuStatusDto {
+    /// Клиент найден и отвечает (LCU API + WebSocket).
+    pub connected: bool,
+    /// Фаза gameflow: None, Lobby, Matchmaking, ReadyCheck, ChampSelect, GameStart, InProgress, EndOfGame…
+    pub phase: Option<String>,
+    /// Кто вошёл в клиент.
+    pub account: Option<LcuAccountDto>,
+    /// Идущая игра (`EUW1_<gameId>`), пока фаза InProgress / Reconnect.
+    pub game_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LcuAccountDto {
+    /// PUUID Riot API (не путать с PUUID клиента). None — игрока ещё не нашли через Riot API.
+    pub puuid: Option<String>,
+    pub game_name: String,
+    pub tag_line: String,
+    pub profile_icon_id: i64,
+    pub summoner_level: i64,
+    /// Аккаунт уже в «Моих аккаунтах».
+    pub own: bool,
+}
+
 // ——— Справочник Data Dragon ———
 
 #[derive(Debug, Clone, Serialize)]
