@@ -35,10 +35,15 @@
 git clone https://github.com/AgainErrorAndManyError/LOLBuf.git
 cd LOLBuf
 npm install
-Copy-Item .env.example .env
 ```
 
-Впишите ключ в `.env`:
+Ключ Riot API и лимиты задаются в приложении: **Настройки → Riot API**. Новый ключ проверяется одним запросом к Riot и хранится в Диспетчере учётных данных Windows (запись `LolBuff:riot-api-key`, у dev-сборки — `LolBuff-dev:riot-api-key`), а не в файле. Если ключ истёк, баннер ведёт прямо в этот раздел.
+
+Запасной вариант для разработки — `.env` (из него берётся то, чего нет в настройках):
+
+```powershell
+Copy-Item .env.example .env
+```
 
 ```ini
 RIOT_API_KEY=RGAPI-...
@@ -46,7 +51,7 @@ RATE_LIMIT_PER_SECOND=20
 RATE_LIMIT_PER_2MIN=100
 ```
 
-`.env` в git не попадает. Тестовый (Development) ключ живёт 24 часа — после замены нажмите «Перечитать» в баннере приложения. В релизной сборке `.env` кладётся рядом с `LolBuff.exe`.
+`.env` в git не попадает. В dev-сборке он читается из корня проекта, в релизной — рядом с `LolBuff.exe`.
 
 ## Запуск
 
@@ -67,12 +72,14 @@ RATE_LIMIT_PER_2MIN=100
 src/                     React-интерфейс
   app/                   корень, стор (zustand), запросы
   components/            общие компоненты (иконки, ранги, роли)
-  features/              accounts · profile · matches · live
+  features/              accounts · profile · matches · live · settings (настройки на весь экран) · status
   lib/api.ts             invoke() в Tauri, моки в обычном браузере
   lib/types.ts           DTO — контракт между UI и бэкендом
   mocks/                 тестовые данные для макета
 src-tauri/src/
-  config.rs              загрузка .env и лимитов
+  config.rs              ключ и лимиты: настройки приложения, запасной путь — .env
+  secret.rs              ключ Riot API в Диспетчере учётных данных Windows
+  shell.rs               трей, крестик «закрыть / в трей», автозапуск с Windows
   riot/                  клиент Riot API, лимитер, приоритетный планировщик
   db/                    схема SQLite и репозиторий
   sync/                  профиль, докачка сезона, снимки LP, события игры
