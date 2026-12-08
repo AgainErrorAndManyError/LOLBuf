@@ -16,12 +16,14 @@ export function ProfileHeader({ puuid }: { puuid: string }) {
   if (!profile) return <HeaderSkeleton />;
   return (
     <header className="flex flex-wrap items-center justify-between gap-x-10 gap-y-6 pt-6 pb-5">
-      {/* Слева аватар, имя и «Обновить», под ними — кнопки профиля на сайтах статистики */}
-      <div className="flex min-w-0 flex-col gap-4">
-        <Identity profile={profile} />
-        <SiteLinks account={profile.account} />
+      <Identity profile={profile} />
+      {/* Ранг; кнопки профиля на сайтах статистики — под ним, поверх потока: высоту шапки не меняют */}
+      <div className="relative">
+        <HeaderRank entry={profile.solo ?? profile.flex} />
+        <div className="absolute top-full right-0 mt-5">
+          <SiteLinks account={profile.account} />
+        </div>
       </div>
-      <HeaderRank entry={profile.solo ?? profile.flex} />
     </header>
   );
 }

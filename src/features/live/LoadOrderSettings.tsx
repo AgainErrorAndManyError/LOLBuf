@@ -41,22 +41,45 @@ export function LoadOrderSettings() {
     >
       <RolePicker role={role} custom={custom} onChange={setRole} />
 
-      <div className="mt-4 flex h-7 max-w-[640px] items-center justify-between">
-        <span className="text-sm text-ink-2">
-          Вы — <span className="font-medium text-ink">{POSITION_RU[role].toLowerCase()}</span>
-          {changed && <span className="text-ink-3"> · свой порядок</span>}
-        </span>
-        {changed && (
-          <button type="button" className="btn btn-ghost h-7 gap-1.5 px-2 text-xs" onClick={() => resetOrder(role)}>
-            <RotateCcw size={13} />
-            По умолчанию
-          </button>
-        )}
-      </div>
+      <ResetOrder key={role} shown={changed} role={POSITION_RU[role].toLowerCase()} onReset={() => resetOrder(role)} />
 
       <OrderList order={order} onMove={moveTo} />
       <p className="mt-2.5 text-sm text-ink-3">Перетащите строку мышью или двигайте стрелками. Роль не определилась — сначала союзники, потом соперники.</p>
     </SettingsGroup>
+  );
+}
+
+/** «По умолчанию» для своего порядка — с подтверждением в той же строке. */
+function ResetOrder({ shown, role, onReset }: { shown: boolean; role: string; onReset: () => void }) {
+  const [confirming, setConfirming] = useState(false);
+  if (!shown) return <div className="h-4" />;
+  return (
+    <div className="mt-3 mb-1 flex min-h-8 max-w-[640px] animate-fade items-center justify-end gap-2">
+      {confirming ? (
+        <>
+          <span className="mr-auto text-sm text-ink-2">Вернуть порядок по умолчанию для роли «{role}»?</span>
+          <button
+            type="button"
+            className="btn h-8 bg-loss px-3 text-white hover:bg-loss/85"
+            autoFocus
+            onClick={() => {
+              setConfirming(false);
+              onReset();
+            }}
+          >
+            Сбросить
+          </button>
+          <button type="button" className="btn btn-ghost h-8 px-3" onClick={() => setConfirming(false)}>
+            Отмена
+          </button>
+        </>
+      ) : (
+        <button type="button" className="btn btn-ghost h-8 gap-1.5 px-2.5 text-sm" onClick={() => setConfirming(true)}>
+          <RotateCcw size={14} />
+          Сбросить на порядок по умолчанию
+        </button>
+      )}
+    </div>
   );
 }
 

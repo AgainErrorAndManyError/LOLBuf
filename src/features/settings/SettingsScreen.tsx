@@ -102,7 +102,7 @@ export function SettingsScreen() {
       </nav>
 
       <div className="min-w-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
-        <div key={active.id} className="max-w-[1040px] animate-rise pt-8 pr-24 pb-20 pl-16">
+        <div key={active.id} className="max-w-[1040px] animate-rise pt-8 pr-24 pb-20 pl-[72px]">
           <header className="mb-8 pr-12">
             <h1 className="text-xl font-semibold text-balance">{active.label}</h1>
             {active.description && <p className="mt-1 text-base text-ink-3">{active.description}</p>}
