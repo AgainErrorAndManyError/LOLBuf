@@ -44,15 +44,13 @@ export function Titlebar() {
   return (
     <header className={`titlebar${focused ? '' : ' is-blurred'}`} data-tauri-drag-region>
       {/* силуэт значка цветом текста панели — подходит к любой теме и цвету панели */}
-      <svg className="titlebar-icon" viewBox="0 0 32 32" aria-hidden>
-        <path d="M9 7v18h9" fill="none" stroke="currentColor" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" />
+      <svg className="titlebar-icon" viewBox="0 0 256 256" aria-hidden>
+        <path d="M64 48V192H144" fill="none" stroke="currentColor" strokeWidth="32" />
         <path
-          d="M17 7h3.5a4 4 0 0 1 0 8H17m0 0h4.5a5 5 0 0 1 0 10H17"
+          d="M144 48V208M128 64H160A32 32 0 0 1 160 128H128M128 128H164A32 32 0 0 1 164 192H128"
           fill="none"
           stroke="currentColor"
-          strokeWidth="2.6"
-          strokeLinecap="round"
-          strokeLinejoin="round"
+          strokeWidth="32"
           opacity=".75"
         />
       </svg>
