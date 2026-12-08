@@ -252,6 +252,7 @@ async fn live(core: &Arc<Core>, riot_id: Option<&str>) {
         subject_puuid: game.subject_puuid.clone(),
         queue_id: game.queue_id,
         participants: game.participants.iter().map(|p| LiveParticipantRef { puuid: p.puuid.clone(), team_id: p.team_id, position: p.position.clone() }).collect(),
+        load_order: None,
     };
     let forms = service::get_live_forms(core, &gref).await.expect("get_live_forms");
     let me = game.participants.iter().find(|p| p.puuid == game.subject_puuid).expect("субъект");

@@ -2,6 +2,8 @@
 //!
 //! - Локальный журнал отправок в скользящих окнах (по умолчанию 20 / 1 с и 100 / 2 мин из `.env`).
 //!   Скользящее окно строже фиксированных «корзин» Riot, поэтому превысить лимит сервера своими силами нельзя.
+//! - Окна приложения свои у каждого хоста ([`Host`]): Riot считает лимит ключа на `europe` и на `euw1`
+//!   независимо. Журнал, заголовки счётчиков, пробный запрос и пауза после 429 — тоже по хостам.
 //! - Заголовки ответа:
 //!   * `X-App-Rate-Limit` / `X-Method-Rate-Limit` — настоящие лимиты ключа и метода (берётся минимум с `.env`);
 //!   * `X-App-Rate-Limit-Count` / `X-Method-Rate-Limit-Count` — сколько сервер уже насчитал. Если больше, чем у нас
@@ -16,6 +18,39 @@ use tokio::time::{Duration, Instant};
 
 /// Запас на сетевую задержку: окно считаем чуть длиннее, чем у сервера.
 const MARGIN: Duration = Duration::from_millis(75);
+
+/// Хост Riot API: на каждом свой счётчик лимита приложения.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Host {
+    /// Региональный: account-v1, match-v5.
+    Europe,
+    /// Платформа EUW: summoner-v4, league-v4, spectator-v5, champion-mastery-v4.
+    Euw1,
+}
+
+impl Host {
+    pub const ALL: [Host; 2] = [Host::Europe, Host::Euw1];
+
+    /// Хост по имени метода (`match-v5.match`). Должен совпадать с `Route`, который метод получает в `client.rs`:
+    /// новый метод регионального API нужно добавить сюда.
+    pub fn of(method: &str) -> Host {
+        match method.split('.').next() {
+            Some("account-v1" | "match-v5") => Host::Europe,
+            _ => Host::Euw1,
+        }
+    }
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Host::Europe => "europe",
+            Host::Euw1 => "euw1",
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limit {
@@ -136,41 +171,52 @@ pub enum Gate {
     Probe,
 }
 
-#[derive(Debug)]
-pub struct RateLimiter {
-    config_limits: Vec<Limit>,
-    app: Bucket,
-    methods: HashMap<String, Bucket>,
+/// Лимит приложения на одном хосте.
+#[derive(Debug, Default)]
+struct App {
+    bucket: Bucket,
     /// Уже видели заголовки счётчиков от сервера.
     synced: bool,
     /// Отправлено, но ответ ещё не обработан.
     outstanding: u32,
+}
+
+#[derive(Debug)]
+pub struct RateLimiter {
+    config_limits: Vec<Limit>,
+    /// По одному на хост, порядок — [`Host::ALL`].
+    apps: [App; 2],
+    methods: HashMap<String, Bucket>,
     total_sent: u64,
 }
 
 impl RateLimiter {
     pub fn new(config_limits: Vec<Limit>) -> Self {
-        let mut app = Bucket::default();
-        app.limits = config_limits.clone();
-        RateLimiter { config_limits, app, methods: HashMap::new(), synced: false, outstanding: 0, total_sent: 0 }
+        let apps = Host::ALL.map(|_| App { bucket: Bucket { limits: config_limits.clone(), ..Default::default() }, ..Default::default() });
+        RateLimiter { config_limits, apps, methods: HashMap::new(), total_sent: 0 }
     }
 
     /// Считать, что счётчик сервера известен (тесты, или когда точно знаем, что ключ свежий).
     pub fn assume_synced(&mut self) {
-        self.synced = true;
+        for app in &mut self.apps {
+            app.synced = true;
+        }
     }
 
     /// После «Перечитать .env»: новые лимиты из конфига, журнал сохраняется.
     pub fn set_config_limits(&mut self, limits: Vec<Limit>) {
-        self.config_limits = limits.clone();
-        self.app.limits = limits;
+        for app in &mut self.apps {
+            app.bucket.limits = limits.clone();
+        }
+        self.config_limits = limits;
     }
 
     pub fn gate(&self, method: &str, now: Instant, reserve_pct: u32) -> Gate {
-        if !self.synced && self.outstanding > 0 {
+        let app = &self.apps[Host::of(method).index()];
+        if !app.synced && app.outstanding > 0 {
             return Gate::Probe;
         }
-        let mut wait = self.app.wait(now, reserve_pct);
+        let mut wait = app.bucket.wait(now, reserve_pct);
         if let Some(m) = self.methods.get(method) {
             wait = wait.max(m.wait(now, reserve_pct));
         }
@@ -182,15 +228,17 @@ impl RateLimiter {
     }
 
     pub fn record(&mut self, method: &str, now: Instant) {
-        self.app.record(now);
+        let app = &mut self.apps[Host::of(method).index()];
+        app.bucket.record(now);
+        app.outstanding += 1;
         self.methods.entry(method.to_string()).or_default().record(now);
-        self.outstanding += 1;
         self.total_sent += 1;
     }
 
     /// Ответ получен (или запрос оборвался — тогда `headers = None`).
     pub fn observe(&mut self, method: &str, headers: Option<&RateHeaders>, now: Instant) {
-        self.outstanding = self.outstanding.saturating_sub(1);
+        let app = &mut self.apps[Host::of(method).index()];
+        app.outstanding = app.outstanding.saturating_sub(1);
         let Some(h) = headers else { return };
 
         if let Some(l) = &h.app_limit {
@@ -204,14 +252,14 @@ impl RateLimiter {
                         None => merged.push(*cl),
                     }
                 }
-                self.app.limits = merged;
+                app.bucket.limits = merged;
             }
         }
         if let Some(c) = &h.app_count {
             let counts = parse_pairs(c);
             if !counts.is_empty() {
-                self.app.sync_counts(&counts, now);
-                self.synced = true;
+                app.bucket.sync_counts(&counts, now);
+                app.synced = true;
             }
         }
         let bucket = self.methods.entry(method.to_string()).or_default();
@@ -232,22 +280,25 @@ impl RateLimiter {
                 Some("method") => bucket.block(until),
                 // «service» — перегрузка конкретного сервиса Riot, не наш лимит: ждёт только этот запрос (см. client).
                 Some("service") | None => {}
-                _ => self.app.block(until),
+                _ => app.bucket.block(until),
             }
         }
     }
 
-    /// Использование окон приложения: (лимит, занято сейчас).
-    pub fn usage(&self, now: Instant) -> Vec<(Limit, u32)> {
-        self.app.limits.iter().map(|l| (*l, self.app.count_in(now, l.window) as u32)).collect()
+    /// Использование окон приложения на хосте: (лимит, занято сейчас).
+    pub fn usage(&self, host: Host, now: Instant) -> Vec<(Limit, u32)> {
+        let bucket = &self.apps[host.index()].bucket;
+        bucket.limits.iter().map(|l| (*l, bucket.count_in(now, l.window) as u32)).collect()
     }
 
     pub fn total_sent(&self) -> u64 {
         self.total_sent
     }
 
+    /// Самая долгая пауза Retry-After среди хостов.
     pub fn blocked_for(&self, now: Instant) -> Duration {
-        self.app.blocked_until.map_or(Duration::ZERO, |b| b.saturating_duration_since(now))
+        let blocked = self.apps.iter().filter_map(|a| a.bucket.blocked_until);
+        blocked.map(|b| b.saturating_duration_since(now)).max().unwrap_or(Duration::ZERO)
     }
 }
 
@@ -308,7 +359,7 @@ mod tests {
         l.record("m", t0);
         let h = RateHeaders { status: 200, app_limit: Some("10:1,50:120".into()), app_count: Some("1:1,1:120".into()), ..Default::default() };
         l.observe("m", Some(&h), t0);
-        let u = l.usage(t0);
+        let u = l.usage(Host::of("m"), t0);
         assert!(u.iter().any(|(lim, _)| lim.count == 10 && lim.window == Duration::from_secs(1)));
         assert!(u.iter().any(|(lim, _)| lim.count == 50 && lim.window == Duration::from_secs(120)));
     }
@@ -345,6 +396,51 @@ mod tests {
         l.observe("match", Some(&h), t0);
         assert!(matches!(l.gate("match", t0, 0), Gate::After(_)));
         assert_eq!(l.gate("league", t0, 0), Gate::Now);
+    }
+
+    #[test]
+    fn methods_are_routed_to_hosts() {
+        for m in ["account-v1.by-riot-id", "account-v1.by-puuid", "match-v5.ids", "match-v5.match"] {
+            assert_eq!(Host::of(m), Host::Europe, "{m}");
+        }
+        for m in ["summoner-v4.by-puuid", "league-v4.by-puuid", "league-v4.apex", "champion-mastery-v4.by-puuid", "spectator-v5.active-game"] {
+            assert_eq!(Host::of(m), Host::Euw1, "{m}");
+        }
+    }
+
+    #[test]
+    fn server_count_of_one_host_leaves_the_other_free() {
+        let mut l = limiter();
+        let t0 = Instant::now();
+        l.record("match-v5.match", t0);
+        // Окно europe занято целиком (по счётчику сервера).
+        let h = RateHeaders { status: 200, app_count: Some("1:1,100:120".into()), ..Default::default() };
+        l.observe("match-v5.match", Some(&h), t0);
+        let t1 = t0 + Duration::from_secs(2);
+        assert!(matches!(l.gate("match-v5.ids", t1, 0), Gate::After(_)));
+        assert_eq!(l.gate("league-v4.by-puuid", t1, 0), Gate::Now);
+        assert!(l.usage(Host::Euw1, t1).iter().all(|&(_, used)| used == 0));
+    }
+
+    #[test]
+    fn application_429_blocks_only_its_host() {
+        let mut l = limiter();
+        let t0 = Instant::now();
+        l.record("match-v5.match", t0);
+        let h = RateHeaders { status: 429, retry_after: Some(7), limit_type: Some("application".into()), ..Default::default() };
+        l.observe("match-v5.match", Some(&h), t0);
+        assert_eq!(l.gate("match-v5.ids", t0, 0), Gate::After(Duration::from_secs(7)));
+        assert_eq!(l.gate("league-v4.by-puuid", t0, 0), Gate::Now);
+        assert_eq!(l.blocked_for(t0), Duration::from_secs(7));
+    }
+
+    #[test]
+    fn each_host_probes_on_its_own() {
+        let mut l = RateLimiter::new(vec![Limit::new(20, 1)]);
+        let t0 = Instant::now();
+        l.record("match-v5.ids", t0);
+        assert_eq!(l.gate("match-v5.match", t0, 0), Gate::Probe);
+        assert_eq!(l.gate("league-v4.by-puuid", t0, 0), Gate::Now);
     }
 
     #[test]

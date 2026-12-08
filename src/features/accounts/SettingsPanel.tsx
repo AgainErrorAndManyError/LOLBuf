@@ -10,6 +10,8 @@ import { profileIcon } from '../../lib/staticData';
 import type { AccountDto, BackendStatusDto } from '../../lib/types';
 import { AppearanceSettings } from './AppearanceSettings';
 import { LcuSettings } from './LcuPanel';
+import { LiveSearchSettings } from '../live/LiveSearchSettings';
+import { LoadOrderSettings } from '../live/LoadOrderSettings';
 
 export function SettingsPanel({ onAddAccount }: { onAddAccount: () => void }) {
   const qc = useQueryClient();
@@ -39,6 +41,10 @@ export function SettingsPanel({ onAddAccount }: { onAddAccount: () => void }) {
       </section>
 
       <LcuSettings />
+
+      {/* «Текущая игра»: при слиянии с новыми настройками — в её категорию. */}
+      <LiveSearchSettings />
+      <LoadOrderSettings />
 
       <AppearanceSettings />
 
@@ -84,6 +90,14 @@ export function SettingsPanel({ onAddAccount }: { onAddAccount: () => void }) {
                 await qc.invalidateQueries({ queryKey: ['live', subject] });
               }}
             />
+          )}
+          {live && subject && (
+            <div className="flex items-center justify-between gap-3 py-2">
+              <span className="text-sm">Игра закончилась (матч через 2,5 с)</span>
+              <button type="button" className="btn btn-secondary h-8 px-3" onClick={() => mock.endGame(subject)}>
+                Завершить
+              </button>
+            </div>
           )}
           {live && (
             <div className="flex items-center justify-between gap-3 py-2">
@@ -231,8 +245,10 @@ function BackendStatus() {
           <dd className="text-ink-2 tabular-nums">{st.rate.total}</dd>
         </div>
         {st.rate.windows.map((w) => (
-          <div key={w.windowSecs} className="flex justify-between gap-3">
-            <dt>Лимит за {w.windowSecs === 1 ? 'секунду' : w.windowSecs === 120 ? '2 минуты' : `${w.windowSecs} с`}</dt>
+          <div key={`${w.host}-${w.windowSecs}`} className="flex justify-between gap-3">
+            <dt>
+              {w.host === 'europe' ? 'Матчи' : 'Ранги и игра'}: за {w.windowSecs === 1 ? 'секунду' : w.windowSecs === 120 ? '2 минуты' : `${w.windowSecs} с`}
+            </dt>
             <dd className="text-ink-2 tabular-nums">
               {w.used} / {w.limit}
             </dd>

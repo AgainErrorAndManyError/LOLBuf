@@ -35,6 +35,9 @@ fn snap_abs(s: &Snapshot) -> Option<i32> {
     abs_lp(&s.tier, s.division.as_deref(), s.lp)
 }
 
+/// Запас на расхождение часов ПК и серверов Riot при поиске матча между снимками.
+const CLOCK_SLACK_MS: i64 = 2 * 60_000;
+
 /// Снимок с меньшим числом игр, чем последний, моложе суток — устаревший ответ (см. [`record_snapshots`]).
 const STALE_GUARD_MS: i64 = 24 * 3_600_000;
 
@@ -68,6 +71,13 @@ pub fn record_snapshots(db: &Db, puuid: &str, entries: &[LeagueEntry], ts: i64) 
     Ok(n)
 }
 
+/// Пересчитать все ±LP игрока заново (после исправления правил сопоставления: старые дельты могли попасть
+/// не на тот матч). Дельты выводятся только из снимков, поэтому пересчёт ничего не теряет.
+pub fn rebuild(db: &Db, puuid: &str) -> AppResult<usize> {
+    db.clear_match_lp(puuid)?;
+    resolve(db, puuid)
+}
+
 /// Пройти пары снимков и записать ±LP там, где игра определяется однозначно. Возвращает число новых дельт.
 pub fn resolve(db: &Db, puuid: &str) -> AppResult<usize> {
     let mut added = 0;
@@ -81,7 +91,11 @@ pub fn resolve(db: &Db, puuid: &str) -> AppResult<usize> {
             }
             let (Some(abs_a), Some(abs_b)) = (snap_abs(a), snap_abs(b)) else { continue };
             let won = b.wins - a.wins == 1;
-            let cands = db.games_ending_between(puuid, queue_id, a.ts, b.ts)?;
+            // Клиент LoL присылает LP в ту же секунду, когда кончается матч (по логу — до секунды раньше его конца
+            // по часам Riot). Поэтому окно сдвинуто на запас с обеих сторон: игра, после которой снят `a`,
+            // в него не попадает, а игра, после которой снят `b`, — попадает. Между снимками игра идёт минимум
+            // 15 минут, следующая за 2 минуты не закончится.
+            let cands = db.games_ending_between(puuid, queue_id, a.ts + CLOCK_SLACK_MS, b.ts + CLOCK_SLACK_MS)?;
             let [(match_id, win)] = cands.as_slice() else { continue };
             if *win != won || db.has_match_lp(match_id, puuid)? {
                 continue;
@@ -98,18 +112,18 @@ pub fn resolve(db: &Db, puuid: &str) -> AppResult<usize> {
     Ok(added)
 }
 
-/// История LP для графика: снимки очереди.
-pub fn history(db: &Db, puuid: &str, queue: &str) -> AppResult<Vec<LpPointDto>> {
+/// История LP для графика: снимки очереди не старше `season_start`.
+pub fn history(db: &Db, puuid: &str, queue: &str, season_start: i64) -> AppResult<Vec<LpPointDto>> {
     Ok(db
         .snapshots(puuid, queue)?
         .into_iter()
-        .filter(|s| snap_abs(s).is_some())
+        .filter(|s| s.ts >= season_start && snap_abs(s).is_some())
         .map(|s| LpPointDto { tier: s.tier, division: s.division, lp: s.lp, ts: s.ts })
         .collect())
 }
 
-/// Пик сезона по снимкам (и текущему рангу).
-pub fn peak(db: &Db, puuid: &str, queue: &str, current: Option<&LeagueEntryDto>, now: i64) -> AppResult<Option<PeakRankDto>> {
+/// Пик сезона по снимкам не старше `season_start` (и текущему рангу).
+pub fn peak(db: &Db, puuid: &str, queue: &str, current: Option<&LeagueEntryDto>, season_start: i64, now: i64) -> AppResult<Option<PeakRankDto>> {
     let mut best: Option<(i32, PeakRankDto)> = None;
     let mut consider = |abs: Option<i32>, p: PeakRankDto| {
         if let Some(abs) = abs {
@@ -118,7 +132,7 @@ pub fn peak(db: &Db, puuid: &str, queue: &str, current: Option<&LeagueEntryDto>,
             }
         }
     };
-    for s in db.snapshots(puuid, queue)? {
+    for s in db.snapshots(puuid, queue)?.into_iter().filter(|s| s.ts >= season_start) {
         consider(snap_abs(&s), PeakRankDto { tier: s.tier.clone(), division: s.division.clone(), lp: s.lp, reached_at: s.ts });
     }
     if let Some(c) = current {
@@ -160,6 +174,38 @@ mod tests {
         assert_eq!(page[0].lp_delta, Some(20));
         // Повторный проход ничего не дублирует.
         assert_eq!(resolve(&db, me).unwrap(), 0);
+    }
+
+    #[test]
+    fn snapshot_right_after_game_with_clock_skew() {
+        // Клиент LoL прислал LP через 20 с после победы, но часы ПК отстают на минуту: снимок «после» по часам
+        // раньше конца матча. Плюс gameEndTimestamp сервера на 3 минуты позже победы — на него не смотрим.
+        let db = Db::open_in_memory().unwrap();
+        let me = "me";
+        record_snapshots(&db, me, &[entry("SILVER", "IV", 73, 5, 20)], 1_000_000).unwrap();
+        let mut m = fake_match("EUW1_42", 420, 1_100_000, 1500, me, true); // победа в 2_600_000
+        m.info.game_end_timestamp = Some(2_780_000);
+        db.insert_match(&m, b"{}").unwrap();
+        record_snapshots(&db, me, &[entry("SILVER", "IV", 92, 6, 20)], 2_560_000).unwrap();
+        assert_eq!(resolve(&db, me).unwrap(), 1);
+        assert_eq!(db.match_page(me, &[420], 0, 0, 1).unwrap()[0].lp_delta, Some(19));
+    }
+
+    #[test]
+    fn back_to_back_games_from_client() {
+        // Как в логе 2026-12-08: снимок из клиента — в ту же секунду, что конец матча (чуть раньше по часам Riot).
+        let db = Db::open_in_memory().unwrap();
+        let me = "me";
+        record_snapshots(&db, me, &[entry("GOLD", "IV", 67, 266, 278)], 1_000_000).unwrap();
+        db.insert_match(&fake_match("EUW1_1", 420, 2_000_000, 1382, me, true), b"{}").unwrap(); // конец 3_382_000
+        record_snapshots(&db, me, &[entry("GOLD", "IV", 86, 267, 278)], 3_381_700).unwrap();
+        db.insert_match(&fake_match("EUW1_2", 420, 5_000_000, 930, me, true), b"{}").unwrap(); // конец 5_930_000
+        record_snapshots(&db, me, &[entry("GOLD", "III", 6, 268, 278)], 5_929_500).unwrap();
+        assert_eq!(rebuild(&db, me).unwrap(), 2);
+        let page = db.match_page(me, &[420], 0, 0, 20).unwrap();
+        let lp = |id: &str| page.iter().find(|m| m.match_id == id).and_then(|m| m.lp_delta);
+        assert_eq!(lp("EUW1_1"), Some(19));
+        assert_eq!(lp("EUW1_2"), Some(20));
     }
 
     #[test]
@@ -205,7 +251,20 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         assert_eq!(record_snapshots(&db, "me", &[entry("GOLD", "III", 18, 1, 1)], 1).unwrap(), 1);
         assert_eq!(record_snapshots(&db, "me", &[entry("GOLD", "III", 18, 1, 1)], 2).unwrap(), 0);
-        let p = peak(&db, "me", "RANKED_SOLO_5x5", None, 3).unwrap().unwrap();
+        let p = peak(&db, "me", "RANKED_SOLO_5x5", None, 0, 3).unwrap().unwrap();
         assert_eq!((p.tier.as_str(), p.lp), ("GOLD", 18));
+    }
+
+    #[test]
+    fn peak_and_history_ignore_previous_season() {
+        let db = Db::open_in_memory().unwrap();
+        record_snapshots(&db, "me", &[entry("PLATINUM", "I", 80, 60, 40)], 1_000).unwrap();
+        // Новый сезон с 100_000: прошлая платина в пик не входит.
+        assert!(peak(&db, "me", "RANKED_SOLO_5x5", None, 100_000, 200_000).unwrap().is_none());
+        record_snapshots(&db, "me", &[entry("SILVER", "II", 10, 3, 2)], 100_000 + STALE_GUARD_MS).unwrap();
+        let p = peak(&db, "me", "RANKED_SOLO_5x5", None, 100_000, 200_000 + STALE_GUARD_MS).unwrap().unwrap();
+        assert_eq!((p.tier.as_str(), p.lp), ("SILVER", 10));
+        let h = history(&db, "me", "RANKED_SOLO_5x5", 100_000).unwrap();
+        assert_eq!(h.iter().map(|x| x.tier.as_str()).collect::<Vec<_>>(), ["SILVER"]);
     }
 }

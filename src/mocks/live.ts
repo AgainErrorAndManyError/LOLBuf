@@ -7,13 +7,13 @@ import type {
   LiveGameDto,
   LiveParticipantDto,
   LivePlayerEvent,
-  Position,
   RecentGameDto,
   TeamId,
 } from '../lib/types';
 import { POSITIONS, ROLE_POOLS, rollRunes, rollSpells } from './champions';
 import { makeOther, seedFromIdentity, identityByPuuid, type PlayerSeed } from './players';
 import { Rng } from './rng';
+import { customOrderFor, liveLoadOrder, type Slot } from '../features/live/liveState';
 
 const gameCache = new Map<string, LiveGameDto>();
 
@@ -96,29 +96,6 @@ export function liveGameView(seed: PlayerSeed): LiveGameDto {
   };
 }
 
-const ROLE_ORDER: (Position | null)[] = ['TOP', 'JUNGLE', 'MIDDLE', 'BOTTOM', 'UTILITY', null];
-const byRole = (a: LiveParticipantDto, b: LiveParticipantDto) => ROLE_ORDER.indexOf(a.position) - ROLE_ORDER.indexOf(b.position);
-
-/**
- * Порядок загрузки истории игроков (как load_order в sync/live.rs):
- * - я ADC: мой саппорт → вражеский ADC → вражеский саппорт → остальные союзники → враги;
- * - другая роль: мой оппонент по линии → союзники → враги;
- * - роль неизвестна: союзники → враги.
- * Внутри «остальных» — сверху вниз по ролям. Свою историю не качаем: она уже в локальной базе.
- */
-export function liveLoadOrder(game: LiveGameDto): string[] {
-  const me = game.participants.find((p) => p.puuid === game.subjectPuuid);
-  if (!me) return game.participants.map((p) => p.puuid);
-  const allies = game.participants.filter((p) => p.teamId === me.teamId && p.puuid !== me.puuid).sort(byRole);
-  const enemies = game.participants.filter((p) => p.teamId !== me.teamId).sort(byRole);
-  const at = (list: LiveParticipantDto[], pos: Position) => list.find((p) => p.position === pos);
-  let head: (LiveParticipantDto | undefined)[] = [];
-  if (me.position === 'BOTTOM') head = [at(allies, 'UTILITY'), at(enemies, 'BOTTOM'), at(enemies, 'UTILITY')];
-  else if (me.position) head = [at(enemies, me.position)];
-  const first = head.filter((p): p is LiveParticipantDto => !!p);
-  const rest = [...allies, ...enemies].filter((p) => !first.includes(p));
-  return [...first, ...rest].map((p) => p.puuid);
-}
 
 function recentGamesFor(game: LiveGameDto, p: LiveParticipantDto, subjectRecent: RecentGameDto[]): RecentGameDto[] {
   if (p.puuid === game.subjectPuuid) return subjectRecent;
@@ -167,10 +144,10 @@ function emitPlayer(e: LivePlayerEvent) {
   for (const cb of playerListeners) cb(e);
 }
 
-export function liveFormsState(game: LiveGameDto, subjectRecent: RecentGameDto[]): LiveFormsStateDto {
+export function liveFormsState(game: LiveGameDto, subjectRecent: RecentGameDto[], order?: Slot[]): LiveFormsStateDto {
   let run = runs.get(game.gameId);
   if (!run) {
-    run = startRun(game, subjectRecent);
+    run = startRun(game, subjectRecent, order);
     runs.set(game.gameId, run);
   }
   return { ...run.state, loaded: { ...run.state.loaded }, failed: [] };
@@ -179,11 +156,11 @@ export function liveFormsState(game: LiveGameDto, subjectRecent: RecentGameDto[]
 export function restartLiveForms(game: LiveGameDto, subjectRecent: RecentGameDto[]) {
   const old = runs.get(game.gameId);
   if (old?.timer) clearTimeout(old.timer);
-  runs.set(game.gameId, startRun(game, subjectRecent));
+  runs.set(game.gameId, startRun(game, subjectRecent, customOrderFor(game)));
 }
 
-function startRun(game: LiveGameDto, subjectRecent: RecentGameDto[]): Run {
-  const order = liveLoadOrder(game);
+function startRun(game: LiveGameDto, subjectRecent: RecentGameDto[], custom?: Slot[]): Run {
+  const order = liveLoadOrder(game, custom);
   const me = game.participants.find((p) => p.puuid === game.subjectPuuid);
   const run: Run = { state: { gameId: game.gameId, order, loaded: {}, status: 'running' }, timer: null };
   // Своя история — из кэша, сразу.

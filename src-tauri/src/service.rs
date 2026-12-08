@@ -117,10 +117,11 @@ pub fn profile_from_db(core: &Arc<Core>, puuid: &str) -> AppResult<ProfileDto> {
     let solo = entries.iter().find(|e| e.queue == "RANKED_SOLO_5x5").cloned();
     let flex = entries.iter().find(|e| e.queue == "RANKED_FLEX_SR").cloned();
     let now = now_ms();
+    let season_start = core.season_start_ms();
     let (peak_solo, peak_flex) = if acc.is_own {
         (
-            solo.as_ref().map(|s| lp::peak(&core.db, puuid, "RANKED_SOLO_5x5", Some(s), now)).transpose()?.flatten(),
-            flex.as_ref().map(|f| lp::peak(&core.db, puuid, "RANKED_FLEX_SR", Some(f), now)).transpose()?.flatten(),
+            solo.as_ref().map(|s| lp::peak(&core.db, puuid, "RANKED_SOLO_5x5", Some(s), season_start, now)).transpose()?.flatten(),
+            flex.as_ref().map(|f| lp::peak(&core.db, puuid, "RANKED_FLEX_SR", Some(f), season_start, now)).transpose()?.flatten(),
         )
     } else {
         (None, None)
@@ -139,7 +140,7 @@ pub async fn get_lp_history(core: &Arc<Core>, puuid: &str, queue: &str) -> AppRe
     if !own {
         return Ok(Vec::new());
     }
-    lp::history(&core.db, puuid, queue)
+    lp::history(&core.db, puuid, queue, core.season_start_ms())
 }
 
 /// Мастерство чемпионов — для чужих профилей вместо чемпионов сезона: один запрос, без матчей.

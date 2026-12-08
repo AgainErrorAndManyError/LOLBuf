@@ -1,5 +1,5 @@
 import { CircleAlert, LoaderCircle, Swords } from 'lucide-react';
-import { useLayoutEffect, useState } from 'react';
+import { createContext, useContext, useLayoutEffect, useState } from 'react';
 import { useLiveForms, useLiveGame, useProfile } from '../../app/queries';
 import { lcuTracks, useUi } from '../../app/store';
 import { ChampIcon, Loadout } from '../../components/GameImg';
@@ -14,6 +14,8 @@ import type { LiveFormsStateDto, LiveGameDto, LiveParticipantDto, Position, Queu
 import { useScrollElement } from '../../app/scroll';
 import { useOpenProfile } from '../matches/useOpenProfile';
 import { useClock } from './useClock';
+import { usePostGame } from './liveState';
+import { liveSearchLabel, useLiveSearch } from './LiveSearchSettings';
 
 /** Сверху вниз; игроки без определённой роли — в конце, в порядке spectator. */
 const ORDER: (Position | null)[] = ['TOP', 'JUNGLE', 'MIDDLE', 'BOTTOM', 'UTILITY', null];
@@ -28,38 +30,27 @@ export function LiveView({ puuid }: { puuid: string }) {
 
   const lcu = useUi((s) => s.lcu);
   const inClient = lcuTracks(lcu, puuid);
+  const waiting = usePostGame((s) => s.waiting?.puuid === puuid);
+  const lost = usePostGame((s) => s.lost?.puuid === puuid);
+  const search = liveSearchLabel(useLiveSearch().data);
 
   if (isPending) return <Skeleton className="mt-5 h-[480px] rounded-[10px]" />;
   if (!game) {
     const own = profile?.account.isOwn ?? true;
+    const name = profile?.account.gameName ?? 'Игрок';
     // Клиент LoL уже в игре, а Spectator API её ещё не отдал (обычно — до конца загрузки).
-    if (inClient && lcu?.gameId) {
-      return (
-        <div className="panel mt-5 flex flex-col items-center px-6 py-14 text-center" aria-live="polite">
-          <LoaderCircle size={28} className="animate-spin-slow text-brass" />
-          <p className="mt-3 text-md font-semibold">Игра началась — загружаем составы</p>
-          <p className="mt-1 max-w-[46ch] text-sm text-ink-3">
-            Клиент LoL сообщил о начале игры. Составы, руны и баны появятся, как только их отдаст Spectator API — обычно через несколько секунд.
-          </p>
-        </div>
-      );
-    }
-    let text: string;
-    if (!own) text = 'Проверяем через Spectator API. Если игра только началась, нажмите «Обновить» выше.';
-    else if (inClient && lcu?.phase === 'ChampSelect')
-      text = 'Идёт выбор чемпионов. Вкладка откроется сама, как только начнётся игра, а роли союзников возьмём из выбора чемпионов.';
-    else if (inClient) text = 'Клиент LoL подключён: вкладка откроется сама, как только начнётся игра — составы, руны и баны.';
-    else
-      text =
-        'Пока открыт LolBuff, он раз в 2 минуты проверяет, не началась ли игра, и сам откроет эту вкладку: составы, руны и баны. С запущенным клиентом LoL — сразу. Проверить сейчас — кнопка «Обновить» выше.';
+    if (inClient && lcu?.gameId) return <LiveEmpty busy title="Игра началась" text="Загружаем составы…" />;
+    if (waiting) return <LiveEmpty busy title="Игра закончилась" text="Ждём результат от Riot — затем откроется «Статистика»." />;
+    if (lost)
+      return <LiveEmpty busy title="Клиент LoL отключился" text={search ? 'Игра, возможно, продолжается. Проверяем через Riot API.' : 'Игра, возможно, продолжается. Проверить — «Обновить» выше.'} />;
+    if (!own) return <LiveEmpty title={`${name} сейчас не в игре`} text="Проверить снова — «Обновить» выше." />;
+    if (inClient && lcu?.phase === 'ChampSelect') return <LiveEmpty title="Выбор чемпионов" text="Вкладка откроется с началом игры." />;
+    if (inClient) return <LiveEmpty title="Сейчас вы не в игре" text="Вкладка откроется сама с началом игры." />;
     return (
-      <div className="panel mt-5 flex flex-col items-center px-6 py-14 text-center">
-        <Swords size={28} className="text-ink-3" />
-        <p className="mt-3 text-md font-semibold">
-          {!own ? `${profile?.account.gameName ?? 'Игрок'} сейчас не в игре` : inClient && lcu?.phase === 'ChampSelect' ? 'Выбор чемпионов' : 'Сейчас вы не в игре'}
-        </p>
-        <p className="mt-1 max-w-[46ch] text-sm text-ink-3">{text}</p>
-      </div>
+      <LiveEmpty
+        title="Сейчас вы не в игре"
+        text={search ? `Проверяем ${search}. Сейчас — «Обновить» выше.` : 'Автопоиск выключен: запустите клиент LoL или нажмите «Обновить».'}
+      />
     );
   }
 
@@ -71,17 +62,29 @@ export function LiveView({ puuid }: { puuid: string }) {
   return <LiveTeams game={game} me={me} mine={mine} theirs={theirs} own={own} forms={forms} />;
 }
 
+/** Пустая вкладка: заголовок и одна короткая строка. `busy` — что-то ждём (спиннер вместо скрещенных мечей). */
+function LiveEmpty({ title, text, busy }: { title: string; text: string; busy?: boolean }) {
+  return (
+    <div className="panel mt-5 flex flex-col items-center px-6 py-14 text-center" aria-live="polite">
+      {busy ? <LoaderCircle size={28} className="animate-spin-slow text-brass" /> : <Swords size={28} className="text-ink-3" />}
+      <p className="mt-3 text-md font-semibold">{title}</p>
+      <p className="mt-1 max-w-[46ch] text-sm text-ink-3">{text}</p>
+    </div>
+  );
+}
+
 /**
  * Обе команды занимают ровно высоту окна: строки растягиваются под свободное место, а вместе с ними
  * растут иконки и шрифт (три ступени). В низком окне строки не меньше 50 px — тогда страница прокручивается.
  */
-function LiveTeams({ game, me, mine, theirs, own, forms }: { game: LiveGameDto; me: LiveParticipantDto; mine: LiveParticipantDto[]; theirs: LiveParticipantDto[]; own: boolean; forms: LiveFormsStateDto | null }) {
+export function LiveTeams({ game, me, mine, theirs, own, forms }: { game: LiveGameDto; me: LiveParticipantDto; mine: LiveParticipantDto[]; theirs: LiveParticipantDto[]; own: boolean; forms: LiveFormsStateDto | null }) {
   const [setEl, box] = useLiveBox();
   // Отступ сверху 12 + строка состояния 24 + две панели (шапка 44, рамки 2, пять строк; граница строки входит
   // в её высоту) + два зазора по 10.
   const rowH = Math.max(50, Math.min(76, Math.floor((box.h - 148) / 10)));
-  const size = sizeFor(rowH);
-  const layout = formLayout(box.w, size);
+  const st = useContext(StripStyleContext);
+  const size = sizeFor(rowH, st);
+  const layout = formLayout(box.w, size, st);
   return (
     <div ref={setEl} className="space-y-2.5 pt-3">
       <LiveStatusLine game={game} forms={forms} />
@@ -171,12 +174,23 @@ const SIZES: Record<'s' | 'm' | 'l', RowSize> = {
   l: { role: 20, champ: 50, loadout: 24, emblem: 24, tile: 30, name: 'text-md', rank: 'text-sm', wr: 'text-md' },
 };
 
-const sizeFor = (rowH: number) => (rowH >= 68 ? SIZES.l : rowH >= 58 ? SIZES.m : SIZES.s);
+export const sizeFor = (rowH: number, st: StripStyle = STRIP_DEFAULT) => {
+  const z = rowH >= 68 ? SIZES.l : rowH >= 58 ? SIZES.m : SIZES.s;
+  return st.tilePlus ? { ...z, tile: z.tile + st.tilePlus } : z;
+};
 
-const TILE_GAP = 3;
+/** Геометрия полоски «последние 10 игр»: зазор между иконками, доп. отступ слева и справа, прибавка к иконке. */
+export interface StripStyle {
+  gap: number;
+  pad: number;
+  tilePlus: number;
+}
+/** Вариант A (выбран 2026-12-08): зазор 5 px, отступы слева и справа +4 px. */
+export const STRIP_DEFAULT: StripStyle = { gap: 5, pad: 4, tilePlus: 0 };
+export const StripStyleContext = createContext<StripStyle>(STRIP_DEFAULT);
 const SUMMARY_W = 92;
 const WR_W = 60;
-const stripWidth = (n: number, tile: number) => n * tile + (n - 1) * TILE_GAP;
+const stripWidth = (n: number, tile: number, st: StripStyle = STRIP_DEFAULT) => n * tile + (n - 1) * st.gap + 2 * st.pad;
 
 interface FormLayout {
   /** Сколько игр показать иконками — все загруженные (последние 10). */
@@ -185,14 +199,14 @@ interface FormLayout {
   wrap: boolean;
 }
 
-function formLayout(w: number, z: RowSize): FormLayout {
+export function formLayout(w: number, z: RowSize, st: StripStyle = STRIP_DEFAULT): FormLayout {
   // Отступы 32 + роль + чемпион и руны + ник от 180 + винрейт + 4 зазора по 14 + сводка справа.
   const champW = z.champ + 6 + z.loadout * 2 + 2;
   const inline = w - (32 + z.role + champW + 180 + WR_W + 4 * 14 + 10 + SUMMARY_W);
-  return { n: FORM_GAMES, wrap: inline < stripWidth(FORM_GAMES, z.tile) };
+  return { n: FORM_GAMES, wrap: inline < stripWidth(FORM_GAMES, z.tile, st) };
 }
 
-function TeamPanel({
+export function TeamPanel({
   title,
   teamId,
   game,
@@ -245,6 +259,7 @@ function TeamPanel({
 
 function PlayerRow({ p, self, forms, layout, size: z, rowH }: { p: LiveParticipantDto; self: boolean; forms: LiveFormsStateDto | null; layout: FormLayout; size: RowSize; rowH: number }) {
   const openProfile = useOpenProfile();
+  const strip = useContext(StripStyleContext);
   const games = forms?.loaded[p.puuid];
   const failed = forms?.failed?.includes(p.puuid) ?? false;
   const pending = forms ? forms.order.filter((x) => !forms.loaded[x] && !forms.failed?.includes(x)) : [];
@@ -330,7 +345,7 @@ function PlayerRow({ p, self, forms, layout, size: z, rowH }: { p: LiveParticipa
       </div>
       <SeasonRecord rank={rank} loading={p.rankStatus === 'loading'} size={z} />
       {/* Форма — своей колонкой справа; если 10 игр не влезают, второй строкой под ником */}
-      <div className={layout.wrap ? 'col-span-3 col-start-2' : undefined}>
+      <div className={layout.wrap ? 'col-span-3 col-start-2' : undefined} style={strip.pad ? { marginLeft: strip.pad } : undefined}>
         <FormStrip games={games} n={layout.n} tile={z.tile} queuePos={queuePos} state={stripState} fromCache={self} />
       </div>
     </li>
@@ -384,10 +399,11 @@ function FormStrip({
   state: StripState;
   fromCache: boolean;
 }) {
+  const st = useContext(StripStyleContext);
   if (games && games.length === 0) {
     return (
-      <div className="flex items-center gap-2.5">
-        <span className="text-xs text-ink-3" style={{ width: stripWidth(n, tile) }}>
+      <div className="flex items-center" style={{ gap: 10 + st.pad }}>
+        <span className="text-xs text-ink-3" style={{ width: stripWidth(n, tile, st) - 2 * st.pad }}>
           Игр {fromCache ? 'в базе' : 'в этой очереди'} пока нет
         </span>
         <span style={{ width: SUMMARY_W }} />
@@ -396,8 +412,8 @@ function FormStrip({
   }
   if (!games) {
     return (
-      <div className="flex items-center gap-2.5">
-        <div className="flex gap-[3px]" aria-hidden>
+      <div className="flex items-center" style={{ gap: 10 + st.pad }}>
+        <div className="flex" style={{ gap: st.gap }} aria-hidden>
           {Array.from({ length: n }, (_, i) => (
             <span key={i} className="rounded-[5px] bg-ground" style={{ width: tile, height: tile }} />
           ))}
@@ -430,8 +446,8 @@ function FormStrip({
   const total = games.length;
   const wins = games.filter((g) => g.win).length;
   return (
-    <div className="flex animate-fade items-center gap-2.5">
-      <ol className="flex gap-[3px]" aria-label={`Последние ${shown.length} игр иконками`}>
+    <div className="flex animate-fade items-center" style={{ gap: 10 + st.pad }}>
+      <ol className="flex" style={{ gap: st.gap }} aria-label={`Последние ${shown.length} игр иконками`}>
         {shown.map((g) => (
           // Рамка — фон с внутренним отступом 2 px, внутренний радиус = внешний − 2: толщина одинакова со всех сторон.
           // flex убирает строчный зазор под картинкой, из-за которого снизу рамка была толще.

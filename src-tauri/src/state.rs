@@ -2,7 +2,9 @@
 //! Используется командами Tauri и smoke-тестом (без окна).
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
 
 use serde_json::json;
 use tokio::sync::{mpsc, Notify};
@@ -28,6 +30,9 @@ pub struct LiveEntry {
     pub fetched_at: Instant,
 }
 
+/// Ключ настройки интервала автопоиска в таблице настроек.
+const SPECTATOR_SETTING: &str = "spectator_interval_secs";
+
 pub struct Core {
     pub config: RwLock<Config>,
     pub db: Db,
@@ -51,6 +56,10 @@ pub struct Core {
     pub position_sources: RwLock<Vec<Arc<dyn PositionSource>>>,
     /// Подключение к клиенту LoL (LCU API).
     pub lcu: Arc<LcuState>,
+    /// Интервал автопоиска текущей игры через spectator, секунды; 0 — выключен. Хранится в настройках базы.
+    spectator_secs: AtomicU64,
+    /// Интервал поменяли — разбудить опрос.
+    pub spectator_settings: Notify,
 }
 
 impl Core {
@@ -78,6 +87,10 @@ impl Core {
         let riot = RiotClient::new(sched, config.api_key.clone(), emitter.clone());
         let ddragon = DDragon::new(dir.join("cache"));
         let selected = db.setting("selected_puuid")?;
+        let spectator_secs = db
+            .setting(SPECTATOR_SETTING)?
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(crate::sync::events::SPECTATOR_INTERVAL.as_secs());
         Ok(Arc::new(Core {
             config: RwLock::new(config),
             db,
@@ -94,6 +107,8 @@ impl Core {
             live_hub: LiveHub::default(),
             position_sources: RwLock::new(Vec::new()),
             lcu: Arc::new(LcuState::default()),
+            spectator_secs: AtomicU64::new(spectator_secs),
+            spectator_settings: Notify::new(),
         }))
     }
 
@@ -117,6 +132,28 @@ impl Core {
 
     pub fn sync_lock(&self, puuid: &str) -> Arc<tokio::sync::Mutex<()>> {
         self.sync_locks.lock().unwrap().entry(puuid.to_string()).or_default().clone()
+    }
+
+    /// Интервал автопоиска текущей игры (None — выключен).
+    pub fn spectator_interval(&self) -> Option<Duration> {
+        match self.spectator_secs.load(Ordering::Relaxed) {
+            0 => None,
+            s => Some(Duration::from_secs(s).max(crate::sync::events::SPECTATOR_MIN)),
+        }
+    }
+
+    /// Настройка «Автопоиск текущей игры через Riot API»: секунды (0 — выключить). Меньше минуты не бывает.
+    pub fn set_spectator_interval(&self, secs: u64) -> AppResult<u64> {
+        let secs = if secs == 0 { 0 } else { secs.max(crate::sync::events::SPECTATOR_MIN.as_secs()) };
+        self.db.set_setting(SPECTATOR_SETTING, &secs.to_string())?;
+        self.spectator_secs.store(secs, Ordering::Relaxed);
+        self.spectator_settings.notify_one();
+        log::info!("автопоиск текущей игры: {}", if secs == 0 { "выключен".to_string() } else { format!("раз в {secs} с") });
+        Ok(secs)
+    }
+
+    pub fn spectator_secs(&self) -> u64 {
+        self.spectator_secs.load(Ordering::Relaxed)
     }
 
     pub fn emit_profile_updated(&self, puuid: &str) {

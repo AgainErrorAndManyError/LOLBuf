@@ -4,6 +4,7 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import * as db from '../mocks/db';
+import type { Slot } from '../features/live/liveState';
 import {
   liveFormsState,
   liveGameView,
@@ -238,10 +239,27 @@ export async function getLiveGame(puuid: string, force = false): Promise<LiveGam
   return db.isLive(seed) ? liveGameView(seed) : null;
 }
 
-export async function getLiveForms(game: LiveGameDto): Promise<LiveFormsStateDto> {
-  if (IN_TAURI) return call('get_live_forms', { game });
+/** `loadOrder` — свой порядок загрузки для роли субъекта из настроек (ячейки `ally:UTILITY`…); нет — по умолчанию. */
+export async function getLiveForms(game: LiveGameDto, loadOrder?: string[]): Promise<LiveFormsStateDto> {
+  if (IN_TAURI) return call('get_live_forms', { game: { ...game, loadOrder: loadOrder ?? null } });
   await local();
-  return liveFormsState(game, db.recentGames(seedOrThrow(game.subjectPuuid)));
+  return liveFormsState(game, db.recentGames(seedOrThrow(game.subjectPuuid)), loadOrder as Slot[] | undefined);
+}
+
+const MOCK_SEARCH_KEY = 'lolbuff.mock.liveSearch';
+
+/** Автопоиск текущей игры через Spectator API: интервал в секундах, 0 — выключен (только клиент LoL и кнопка). */
+export async function getLiveSearch(): Promise<number> {
+  if (IN_TAURI) return call('get_live_search');
+  return Number(localStorage.getItem(MOCK_SEARCH_KEY) ?? 120);
+}
+
+export async function setLiveSearch(intervalSecs: number): Promise<number> {
+  if (IN_TAURI) return call('set_live_search', { intervalSecs });
+  await local();
+  const v = intervalSecs === 0 ? 0 : Math.max(60, intervalSecs);
+  localStorage.setItem(MOCK_SEARCH_KEY, String(v));
+  return v;
 }
 
 /** Событие `live-form`. Возвращает функцию отписки. */
@@ -359,7 +377,25 @@ export function onGameStarted(cb: (e: { puuid: string; gameId: string }) => void
 
 /** Игра своего аккаунта закончилась (клиент LoL — экран итогов; без клиента — игра пропала из spectator). */
 export function onGameEnded(cb: (e: { puuid: string; gameId: string }) => void): () => void {
-  return subscribe('game-ended', cb);
+  if (IN_TAURI) return subscribe('game-ended', cb);
+  gameEndedListeners.add(cb);
+  return () => gameEndedListeners.delete(cb);
+}
+
+/** После игры матч появился в Match-V5 и профиль обновлён. */
+export function onMatchReady(cb: (e: MatchReadyEvent) => void): () => void {
+  if (IN_TAURI) return subscribe('match-ready', cb);
+  matchReadyListeners.add(cb);
+  return () => matchReadyListeners.delete(cb);
+}
+
+const gameEndedListeners = new Set<(e: { puuid: string; gameId: string }) => void>();
+const matchReadyListeners = new Set<(e: MatchReadyEvent) => void>();
+
+export interface MatchReadyEvent {
+  puuid: string;
+  matchId: string;
+  queueId: number;
 }
 
 /** Свежий ответ spectator по игроку. */
@@ -398,6 +434,19 @@ export const mock = {
     if (!a) return;
     const account = { puuid: a.puuid, gameName: a.gameName, tagLine: a.tagLine, profileIconId: a.profileIconId, summonerLevel: a.summonerLevel, own: db.isOwn(a.puuid) };
     setMockLcu({ connected: true, phase, account, gameId: phase === 'InProgress' ? 'EUW1_7412345678' : null });
+  },
+  /**
+   * Конец игры: «game-ended», затем через `delayMs` — «match-ready» с самой свежей игрой в базе
+   * (в макете новая игра не создаётся — подсвечивается последняя).
+   */
+  endGame(puuid: string, delayMs = 2500) {
+    db.setLive(puuid, false);
+    for (const cb of gameEndedListeners) cb({ puuid, gameId: 'EUW1_7412345678' });
+    setTimeout(async () => {
+      const page = await getMatches(puuid, 'all', 0, 1);
+      const m = page.items[0];
+      if (m) for (const cb of matchReadyListeners) cb({ puuid, matchId: m.matchId, queueId: m.queueId });
+    }, delayMs);
   },
   /** Как будто Riot ответил 429 с Retry-After. */
   rateLimited(retryAfterSecs: number) {

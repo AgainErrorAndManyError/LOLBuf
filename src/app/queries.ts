@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import * as api from '../lib/api';
 import type { AccountDto, ChampionQueueGroup, LcuStatusDto, LiveFormsStateDto, LiveGameDto, LivePlayerEvent, QueueFilter, RankedQueue } from '../lib/types';
 import { useUi } from './store';
+import { customOrderFor, usePostGame } from '../features/live/liveState';
 
 export const queryClient = new QueryClient({
   defaultOptions: {
@@ -101,7 +102,7 @@ export function useLiveForms(game: LiveGameDto | null | undefined, epoch: number
     const offStatus = api.onLiveFormsStatus((e) => {
       if (e.gameId === gameId) setState((s) => (s ? { ...s, status: e.status } : s));
     });
-    api.getLiveForms(g).then(
+    api.getLiveForms(g, customOrderFor(g)).then(
       (s) => {
         if (alive) setState((prev) => (prev ? { ...s, loaded: { ...s.loaded, ...prev.loaded } } : s));
       },
@@ -139,18 +140,55 @@ const PLAYER_KEYS = ['profile', 'matches', 'recent', 'season', 'playstyle', 'lp'
  * - `live-player` — ранг и уровень игрока лайв-игры догружены: поправить строку без перезапроса;
  * - `game-started` — игра выбранного своего аккаунта началась (клиент LoL — сразу на InProgress): открыть его
  *   вкладку «Текущая игра»;
+ * - `game-ended` → `match-ready` — игра закончилась, вкладка ждёт результат; когда матч появился в Match-V5,
+ *   переходим на «Статистику» и подсвечиваем его (см. [`onMatchReady`] ниже). Клиент LoL отключился посреди игры —
+ *   не переходим, а пишем, что игра, возможно, продолжается;
  * - `account-rebound` — PUUID игрока сменился после смены ключа: заменить его в UI и перечитать всё;
  * - `api-status` ok после отказа ключа — перечитать лайв-игры: загрузка полосок, вставшая на паузу, продолжится;
  * - `lcu-status` — клиент LoL: свой аккаунт из клиента выбирается сам (один раз на вход в клиент), чужой —
  *   предлагается добавить (баннер).
  */
+/**
+ * После игры матч появился в Match-V5 и профиль уже обновлён (бэкенд прислал `match-ready` только после этого):
+ * - вкладка «Текущая игра» этого аккаунта открыта и новой игры не идёт → переходим на «Статистику»;
+ * - в любом случае новая игра подсвечивается первой в ленте.
+ * Конец игры по клиенту LoL сам по себе не переключает: игрок мог выйти из клиента, чтобы перезайти, или у него
+ * моргнула сеть. Переход — только когда Riot подтвердил матч.
+ */
+/** Очередь → фильтр ленты. */
+const QUEUE_FILTER: Record<number, QueueFilter> = { 420: 'solo', 440: 'flex', 400: 'normal', 480: 'normal', 490: 'normal' };
+
+function onMatchReady({ puuid, matchId, queueId }: api.MatchReadyEvent) {
+  const ui = useUi.getState();
+  const post = usePostGame.getState();
+  usePostGame.setState({ waiting: post.waiting?.puuid === puuid ? null : post.waiting, lost: post.lost?.puuid === puuid ? null : post.lost, highlight: matchId });
+  for (const k of PLAYER_KEYS) queryClient.invalidateQueries({ queryKey: [k, puuid] });
+  const live = queryClient.getQueryData<LiveGameDto | null>(['live', puuid]);
+  const newGameRunning = !!live && live.gameId !== matchId;
+  if (ui.selectedPuuid === puuid && !ui.viewingForeign && ui.tab === 'live' && !newGameRunning) {
+    ui.setTab('stats');
+    // Фильтр ленты, в который новая игра не попадёт (например, «Соло/Дуо» после флекса), — переключаем на её очередь.
+    const fits = ui.queueFilter === 'all' || QUEUE_FILTER[queueId] === ui.queueFilter;
+    if (!fits) ui.setQueueFilter(QUEUE_FILTER[queueId] ?? 'all');
+    document.getElementById('main-scroll')?.scrollTo({ top: 0 });
+  }
+}
+
 export function useBackendEvents() {
   useEffect(() => {
     // Последний аккаунт, выбранный по клиенту: ручной выбор пользователя после этого не перебиваем.
     let autoSelected: string | null = null;
     const applyLcu = (s: LcuStatusDto) => {
       const ui = useUi.getState();
+      const prev = ui.lcu;
       ui.setLcu(s);
+      // Клиент пропал, когда шла игра (вылет, перезапуск, сеть): игра, возможно, продолжается.
+      if (prev?.connected && prev.gameId && prev.account?.puuid && !s.connected) {
+        usePostGame.setState({ lost: { puuid: prev.account.puuid, gameId: prev.gameId } });
+        queryClient.invalidateQueries({ queryKey: ['live', prev.account.puuid] });
+      } else if (s.connected) {
+        usePostGame.setState({ lost: null });
+      }
       const a = s.connected ? s.account : null;
       if (!a?.own || !a.puuid) {
         if (!s.connected) autoSelected = null;
@@ -186,7 +224,13 @@ export function useBackendEvents() {
         useUi.getState().rebindPuuid(from, to);
         queryClient.invalidateQueries();
       }),
+      api.onGameEnded(({ puuid, gameId }) => {
+        usePostGame.setState({ waiting: { puuid, gameId }, lost: null });
+        queryClient.invalidateQueries({ queryKey: ['live', puuid] });
+      }),
+      api.onMatchReady(onMatchReady),
       api.onGameStarted(({ puuid }) => {
+        usePostGame.setState({ waiting: null, lost: null });
         // Игра своего аккаунта началась (клиент LoL или опрос spectator) — показать её, даже если открыт чужой профиль
         // или выбран другой свой аккаунт: играют именно на этом.
         const ui = useUi.getState();

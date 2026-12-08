@@ -43,7 +43,7 @@
 38 Kassadin M
 39 Irelia TM
 40 Janna S
-41 Gangplank T
+41 Gangplank TM
 42 Corki MB
 43 Karma SMT
 44 Taric S

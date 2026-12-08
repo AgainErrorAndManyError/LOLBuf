@@ -113,6 +113,8 @@ pub fn run() {
             commands::reload_env,
             commands::get_backend_status,
             commands::get_lcu_status,
+            commands::get_live_search,
+            commands::set_live_search,
         ])
         .run(tauri::generate_context!())
         .expect("ошибка запуска LolBuff");

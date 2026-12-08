@@ -64,14 +64,26 @@ fn at<'a>(list: &[&'a OrderPlayer], pos: &str) -> Option<&'a OrderPlayer> {
     list.iter().copied().find(|p| p.position.as_deref() == Some(pos))
 }
 
-/// Порядок загрузки полосок относительно `subject` (чей это профиль):
-/// - субъект — стрелок: свой саппорт → вражеский стрелок → вражеский саппорт → остальные союзники → остальные враги;
-/// - другая роль: оппонент по линии → союзники → враги;
-/// - роль неизвестна: союзники → враги.
+/// Порядок по умолчанию для роли субъекта: ячейки `ally:РОЛЬ` / `enemy:РОЛЬ` (тот же список — в
+/// `src/features/live/loadOrder.ts`, его можно поменять в настройках).
+pub fn default_order(pos: &str) -> Option<[&'static str; 9]> {
+    Some(match pos {
+        "BOTTOM" => ["ally:UTILITY", "enemy:BOTTOM", "enemy:UTILITY", "ally:JUNGLE", "enemy:JUNGLE", "ally:MIDDLE", "enemy:MIDDLE", "ally:TOP", "enemy:TOP"],
+        "UTILITY" => ["ally:BOTTOM", "enemy:BOTTOM", "enemy:UTILITY", "ally:JUNGLE", "enemy:JUNGLE", "ally:MIDDLE", "enemy:MIDDLE", "ally:TOP", "enemy:TOP"],
+        "MIDDLE" => ["enemy:MIDDLE", "ally:JUNGLE", "enemy:JUNGLE", "ally:UTILITY", "enemy:UTILITY", "ally:BOTTOM", "enemy:BOTTOM", "ally:TOP", "enemy:TOP"],
+        "JUNGLE" => ["enemy:JUNGLE", "ally:MIDDLE", "enemy:MIDDLE", "ally:UTILITY", "enemy:UTILITY", "ally:BOTTOM", "enemy:BOTTOM", "ally:TOP", "enemy:TOP"],
+        "TOP" => ["enemy:TOP", "ally:JUNGLE", "enemy:JUNGLE", "ally:MIDDLE", "enemy:MIDDLE", "ally:UTILITY", "enemy:UTILITY", "ally:BOTTOM", "enemy:BOTTOM"],
+        _ => return None,
+    })
+}
+
+/// Порядок загрузки полосок относительно `subject` (чей это профиль).
+/// - Роль субъекта известна — по ячейкам «союзник/враг + роль»: свой список из настроек (`custom`) или [`default_order`].
+///   Игроки без роли и не попавшие в список — в конце: союзники, затем враги.
+/// - Роль неизвестна: союзники → враги, сверху вниз (верх, лес, мид, стрелок, поддержка, без роли).
 ///
-/// Внутри «остальных» — сверху вниз, как в списке (верх, лес, мид, стрелок, поддержка, без роли).
 /// Самого субъекта, ботов и скрытых игроков (без PUUID) в порядке нет: своя история — из базы, у остальных её не достать.
-pub fn load_order(subject: &str, players: &[OrderPlayer]) -> Vec<String> {
+pub fn load_order(subject: &str, players: &[OrderPlayer], custom: Option<&[String]>) -> Vec<String> {
     let real = |p: &&OrderPlayer| !p.puuid.is_empty() && !p.puuid.starts_with("bot-") && !p.puuid.starts_with("hidden-");
     let mut sorted: Vec<&OrderPlayer> = players.iter().filter(real).collect();
     sorted.sort_by_key(|p| role_rank(p.position.as_deref()));
@@ -83,12 +95,22 @@ pub fn load_order(subject: &str, players: &[OrderPlayer]) -> Vec<String> {
     let allies: Vec<&OrderPlayer> = sorted.iter().copied().filter(|p| p.team_id == me.team_id && p.puuid != me.puuid).collect();
     let enemies: Vec<&OrderPlayer> = sorted.iter().copied().filter(|p| p.team_id != me.team_id).collect();
 
-    let head: Vec<&OrderPlayer> = match me.position.as_deref() {
-        Some("BOTTOM") => [at(&allies, "UTILITY"), at(&enemies, "BOTTOM"), at(&enemies, "UTILITY")].into_iter().flatten().collect(),
-        Some(pos) => at(&enemies, pos).into_iter().collect(),
-        None => Vec::new(),
-    };
-    let mut out: Vec<String> = head.iter().map(|p| p.puuid.clone()).collect();
+    let mut out: Vec<String> = Vec::new();
+    if let Some(pos) = me.position.as_deref() {
+        let defaults: Vec<String> = default_order(pos).map(|d| d.iter().map(|s| s.to_string()).collect()).unwrap_or_default();
+        let slots = custom.filter(|c| !c.is_empty()).unwrap_or(&defaults);
+        for slot in slots {
+            let Some((side, role)) = slot.split_once(':') else { continue };
+            let found = match side {
+                "ally" => at(&allies, role),
+                "enemy" => at(&enemies, role),
+                _ => None,
+            };
+            if let Some(p) = found.filter(|p| !out.contains(&p.puuid)) {
+                out.push(p.puuid.clone());
+            }
+        }
+    }
     for p in allies.iter().chain(enemies.iter()) {
         if !out.contains(&p.puuid) {
             out.push(p.puuid.clone());
@@ -223,6 +245,12 @@ impl LiveHub {
             status.finished().then(|| st.requests.get(game_id).cloned().unwrap_or_default())
         };
         core.emitter.emit(names::LIVE_FORMS_STATUS, json!({ "gameId": game_id, "status": status }));
+        if status == RunStatus::Done {
+            // Полоски скачали матчи игроков — по их истории роли угадываются точнее: UI перечитает игру из кэша.
+            if let Some(subject) = self.st.lock().unwrap().runs.get(game_id).map(|r| r.subject.clone()) {
+                core.emitter.emit(names::LIVE_STATUS, json!({ "puuid": subject, "inGame": true }));
+            }
+        }
         if let Some(r) = summary {
             let what = if status == RunStatus::Done { "полоски загружены" } else { "игра закончилась, загрузка остановлена" };
             log::info!("лайв-игра {game_id}: {what}; запросов к Riot {r}");
@@ -267,6 +295,9 @@ impl LiveHub {
 // ——— Участники ———
 
 /// Игра по клиенту LoL уже идёт, а spectator её ещё не отдал: спрашивать снова не чаще.
+/// Сколько последних игр игрока из базы смотреть, угадывая его роль.
+const ROLE_HISTORY: i64 = 20;
+
 pub const LCU_RECHECK: Duration = Duration::from_secs(10);
 
 /// Кнопка «Проверить» не чаще раза в 5 с: повторные нажатия берут только что полученный ответ.
@@ -354,6 +385,13 @@ fn build_dto(core: &Arc<Core>, subject: &str, g: &CurrentGame) -> (LiveGameDto, 
             team_id: p.team_id,
             champion_id: p.champion_id,
             spells: [p.spell1_id, p.spell2_id],
+            prior: p
+                .puuid
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .and_then(|id| core.db.recent_positions(id, ROLE_HISTORY).ok())
+                .map(|games| roles::history_prior(p.champion_id, &games))
+                .unwrap_or_default(),
         })
         .collect();
     let classic = g.map_id == 11 || (g.map_id == 0 && matches!(g.game_mode.as_str(), "" | "CLASSIC"));
@@ -527,7 +565,7 @@ pub fn forms_state(core: &Arc<Core>, game: &LiveGameRef) -> AppResult<LiveFormsS
             if game.participants.iter().any(|p| p.puuid == subject) {
                 loaded.insert(subject.clone(), recent_from_db(core, &subject, ranked)?);
             }
-            let order = load_order(&subject, &players);
+            let order = load_order(&subject, &players, game.load_order.as_deref());
             log::info!("лайв-игра {}: порядок загрузки полосок — {} игроков", game.game_id, order.len());
             st.runs.insert(
                 game.game_id.clone(),
@@ -698,26 +736,45 @@ mod tests {
 
     #[test]
     fn order_when_subject_is_adc() {
-        let order = load_order("me", &game());
-        assert_eq!(order, vec!["a-sup", "e-adc", "e-sup", "a-top", "a-jg", "a-mid", "e-top", "e-jg", "e-mid"]);
+        let order = load_order("me", &game(), None);
+        assert_eq!(order, vec!["a-sup", "e-adc", "e-sup", "a-jg", "e-jg", "a-mid", "e-mid", "a-top", "e-top"]);
+    }
+
+    /// Роль субъекта → ожидаемый порядок (сокращения: a-/e- — союзник/враг).
+    fn swap_me(role: &str) -> Vec<OrderPlayer> {
+        // Субъект берёт роль `role`, союзник с этой ролью становится стрелком.
+        let mut g = game();
+        let other = g.iter().position(|p| p.team_id == 100 && p.puuid != "me" && p.position.as_deref() == Some(role));
+        if let Some(i) = other {
+            g[i].position = Some("BOTTOM".into());
+            g[i].puuid = "a-adc".into();
+        }
+        g[2].position = Some(role.into());
+        g
     }
 
     #[test]
-    fn order_when_subject_has_other_role() {
-        let mut g = game();
-        g[2].position = Some("MIDDLE".into());
-        g[3].position = Some("BOTTOM".into()); // бывший мидер стал стрелком
-        let order = load_order("me", &g);
-        assert_eq!(order[0], "e-mid", "сначала оппонент по линии");
-        assert_eq!(order[1..5], ["a-top", "a-jg", "a-mid", "a-sup"], "затем союзники сверху вниз");
-        assert_eq!(order[5..], ["e-top", "e-jg", "e-adc", "e-sup"], "затем остальные враги");
+    fn order_for_every_role() {
+        assert_eq!(load_order("me", &swap_me("UTILITY"), None), vec!["a-adc", "e-adc", "e-sup", "a-jg", "e-jg", "a-mid", "e-mid", "a-top", "e-top"]);
+        assert_eq!(load_order("me", &swap_me("MIDDLE"), None), vec!["e-mid", "a-jg", "e-jg", "a-sup", "e-sup", "a-adc", "e-adc", "a-top", "e-top"]);
+        assert_eq!(load_order("me", &swap_me("JUNGLE"), None), vec!["e-jg", "a-mid", "e-mid", "a-sup", "e-sup", "a-adc", "e-adc", "a-top", "e-top"]);
+        assert_eq!(load_order("me", &swap_me("TOP"), None), vec!["e-top", "a-jg", "e-jg", "a-mid", "e-mid", "a-sup", "e-sup", "a-adc", "e-adc"]);
+    }
+
+    #[test]
+    fn custom_order_from_settings() {
+        let custom: Vec<String> = ["enemy:BOTTOM", "ally:UTILITY", "bad", "enemy:NOPE"].iter().map(|s| s.to_string()).collect();
+        let order = load_order("me", &game(), Some(&custom));
+        assert_eq!(order[..2], ["e-adc", "a-sup"]);
+        // Не попавшие в список — союзники, затем враги, сверху вниз.
+        assert_eq!(order[2..], ["a-top", "a-jg", "a-mid", "e-top", "e-jg", "e-mid", "e-sup"]);
     }
 
     #[test]
     fn order_when_subject_role_unknown() {
         let mut g = game();
         g[2].position = None;
-        let order = load_order("me", &g);
+        let order = load_order("me", &g, None);
         assert_eq!(order, vec!["a-top", "a-jg", "a-mid", "a-sup", "e-top", "e-jg", "e-mid", "e-adc", "e-sup"]);
     }
 
@@ -728,7 +785,7 @@ mod tests {
         g[8].position = None;
         g[1].puuid = "bot-1".into();
         g[5].puuid = "hidden-5".into(); // вражеский мидер скрыл себя в спектаторе
-        let order = load_order("me", &g);
+        let order = load_order("me", &g, None);
         assert_eq!(order[..2], ["a-sup", "e-sup"]);
         assert!(!order.contains(&"bot-1".to_string()) && !order.contains(&"hidden-5".to_string()));
         assert!(!order.contains(&"me".to_string()));

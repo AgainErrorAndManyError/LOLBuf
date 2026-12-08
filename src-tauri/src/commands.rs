@@ -109,6 +109,17 @@ pub async fn get_live_forms(core: Ctx<'_>, game: LiveGameRef) -> Res<LiveFormsSt
     service::get_live_forms(&core, &game).await
 }
 
+/// Автопоиск текущей игры через spectator: интервал в секундах, 0 — выключен.
+#[tauri::command]
+pub async fn get_live_search(core: Ctx<'_>) -> Res<u64> {
+    Ok(core.spectator_secs())
+}
+
+#[tauri::command]
+pub async fn set_live_search(core: Ctx<'_>, interval_secs: u64) -> Res<u64> {
+    Ok(core.set_spectator_interval(interval_secs)?)
+}
+
 #[tauri::command]
 pub async fn get_api_status(core: Ctx<'_>) -> Res<ApiStatusDto> {
     Ok(service::api_status(&core))

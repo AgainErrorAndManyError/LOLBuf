@@ -29,6 +29,8 @@ pub mod names {
     pub const GAME_STARTED: &str = "game-started";
     /// `{ puuid, gameId }` — игра закончилась (клиент LoL: экран итогов; без клиента — игра пропала из spectator).
     pub const GAME_ENDED: &str = "game-ended";
+    /// `{ puuid, matchId, queueId }` — после игры матч появился в Match-V5 и профиль обновлён: UI переходит на «Статистику».
+    pub const MATCH_READY: &str = "match-ready";
     /// `{ puuid, inGame }` — свежий результат spectator по игроку.
     pub const LIVE_STATUS: &str = "live-status";
     /// `{ from, to }` — ключ Riot из другого проекта: PUUID игрока сменился, UI заменяет старый на новый.

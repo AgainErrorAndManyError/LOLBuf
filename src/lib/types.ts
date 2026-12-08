@@ -369,9 +369,9 @@ export interface SyncProgressDto {
   running: boolean;
 }
 
-/** Событие `rate-status`: окна лимита Riot API и очередь запросов по приоритетам P0–P3. */
+/** Событие `rate-status`: окна лимита Riot API (свои у каждого хоста) и очередь запросов по приоритетам P0–P3. */
 export interface RateStatusDto {
-  windows: { windowSecs: number; limit: number; used: number }[];
+  windows: { host: 'europe' | 'euw1'; windowSecs: number; limit: number; used: number }[];
   queued: [number, number, number, number];
   sent: [number, number, number, number];
   total: number;

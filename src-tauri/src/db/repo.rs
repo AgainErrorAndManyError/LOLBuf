@@ -580,6 +580,19 @@ impl Db {
         })
     }
 
+    /// Чемпион и позиция игрока в последних `n` играх Ущелья (очереди [`QUEUES`]) — для угадывания ролей в лайв-игре.
+    pub fn recent_positions(&self, puuid: &str, n: i64) -> AppResult<Vec<(i64, String)>> {
+        let q = placeholders(QUEUES.len());
+        self.with(|c| {
+            let sql = format!(
+                "SELECT champ, position FROM participants WHERE puuid = ? AND start_ts >= ? AND queue IN ({q}) AND position <> '' ORDER BY start_ts DESC LIMIT {n}"
+            );
+            let mut st = c.prepare(&sql)?;
+            let rows = st.query_map(params_from_iter(values(puuid, 0, &QUEUES)), |r| Ok((r.get(0)?, r.get(1)?)))?.collect();
+            rows
+        })
+    }
+
     /// Чемпион и результат игрока в этих матчах, в том же порядке; матчей, которых нет в базе, — пропускает.
     pub fn games_by_ids(&self, puuid: &str, ids: &[String]) -> AppResult<Vec<RecentGameDto>> {
         self.with(|c| {
@@ -733,11 +746,14 @@ impl Db {
     }
 
     /// Игры очереди, закончившиеся в (from, to] — кандидаты на ±LP между двумя снимками.
+    /// Конец — начало + длительность (момент победы), а не `gameEndTimestamp`: тот Riot ставит, когда сервер
+    /// закрывает игру, а это бывает заметно позже — уже после того, как клиент LoL показал новые LP.
     pub fn games_ending_between(&self, puuid: &str, queue: i32, from: i64, to: i64) -> AppResult<Vec<(String, bool)>> {
         self.with(|c| {
             let mut st = c.prepare(
                 "SELECT p.match_id, p.win FROM participants p JOIN matches m ON m.match_id = p.match_id
-                 WHERE p.puuid = ?1 AND p.queue = ?2 AND m.end_ts > ?3 AND m.end_ts <= ?4",
+                 WHERE p.puuid = ?1 AND p.queue = ?2
+                   AND m.start_ts + m.duration * 1000 > ?3 AND m.start_ts + m.duration * 1000 <= ?4",
             )?;
             let rows = st.query_map(params![puuid, queue, from, to], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0)))?.collect();
             rows
@@ -748,6 +764,10 @@ impl Db {
         self.with(|c| {
             c.query_row("SELECT 1 FROM match_lp WHERE match_id = ?1 AND puuid = ?2", [match_id, puuid], |_| Ok(())).optional().map(|o| o.is_some())
         })
+    }
+
+    pub fn clear_match_lp(&self, puuid: &str) -> AppResult<()> {
+        self.with(|c| c.execute("DELETE FROM match_lp WHERE puuid = ?1", [puuid]).map(|_| ()))
     }
 
     pub fn insert_match_lp(&self, match_id: &str, puuid: &str, delta: i32) -> AppResult<()> {

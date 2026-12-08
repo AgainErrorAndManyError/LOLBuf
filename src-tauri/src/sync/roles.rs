@@ -5,7 +5,9 @@
 //! 2. Кара — лес, без Кары в лес почти не ставим.
 //! 3. Встроенная таблица основных ролей чемпионов (`data/champion_roles.txt`) и спеллы:
 //!    Исцеление и Барьер — стрелок, Изнурение — поддержка, Телепорт — верхняя линия.
-//! 4. Внутри команды — по одному игроку на роль: перебор всех 120 расстановок, берётся максимум суммы баллов.
+//! 4. История самого игрока: на каких позициях он играл в последних играх, которые есть в базе
+//!    (свои матчи, полоски «последние 10 игр» лайв-игры) — и особенно на этом чемпионе ([`history_prior`]).
+//! 5. Внутри команды — по одному игроку на роль: перебор всех 120 расстановок, берётся максимум суммы баллов.
 //!
 //! Роль без признаков (нет ни строки в таблице, ни подходящих спеллов) остаётся `None`. Исключение — четверо
 //! остальных определены: тогда пятый получает оставшуюся роль.
@@ -126,7 +128,33 @@ fn spell_score(spell: i64) -> [i32; 5] {
     }
 }
 
-/// Баллы игрока за каждую роль.
+/// Баллы за историю игрока: `games` — (чемпион, позиция) его последних игр. Доля игр на позиции даёт до 12 баллов,
+/// доля игр на этом чемпионе на позиции (если на нём хотя бы 2 игры) — ещё до 12. Меньше 3 игр — истории нет.
+pub fn history_prior(champion_id: i64, games: &[(i64, String)]) -> [i32; 5] {
+    let mut out = [0i32; 5];
+    let roles: Vec<(i64, usize)> = games.iter().filter_map(|(c, p)| position_index(p).map(|r| (*c, r))).collect();
+    if roles.len() < 3 {
+        return out;
+    }
+    let mut all = [0usize; 5];
+    let mut champ = [0usize; 5];
+    for &(c, r) in &roles {
+        all[r] += 1;
+        if c == champion_id {
+            champ[r] += 1;
+        }
+    }
+    let champ_n: usize = champ.iter().sum();
+    for r in 0..5 {
+        out[r] += (12 * all[r] / roles.len()) as i32;
+        if champ_n >= 2 {
+            out[r] += (12 * champ[r] / champ_n) as i32;
+        }
+    }
+    out
+}
+
+/// Баллы игрока за каждую роль (без истории).
 pub fn scores(champion_id: i64, spells: [i64; 2]) -> [i32; 5] {
     let mut s = [0i32; 5];
     for (rank, &role) in champion_roles(champion_id).iter().enumerate() {
@@ -152,6 +180,8 @@ pub struct RolePlayer {
     pub spells: [i64; 2],
     /// Позиция из внешнего источника — закреплена.
     pub fixed: Option<usize>,
+    /// Баллы за историю игрока ([`history_prior`]).
+    pub prior: [i32; 5],
 }
 
 /// Расстановка одной команды: индексы ролей (см. [`POSITIONS`]) или `None`, если роль не определилась.
@@ -172,7 +202,16 @@ pub fn assign_team(players: &[RolePlayer]) -> Vec<Option<usize>> {
         // Не классическая игра 5×5: только то, что дал внешний источник.
         return fixed;
     }
-    let sc: Vec<[i32; 5]> = players.iter().map(|p| scores(p.champion_id, p.spells)).collect();
+    let sc: Vec<[i32; 5]> = players
+        .iter()
+        .map(|p| {
+            let mut s = scores(p.champion_id, p.spells);
+            for r in 0..5 {
+                s[r] += p.prior[r];
+            }
+            s
+        })
+        .collect();
 
     let mut perm = [0usize, 1, 2, 3, 4];
     let mut best: Option<([usize; 5], i32)> = None;
@@ -223,6 +262,8 @@ pub struct GamePlayer {
     pub team_id: i32,
     pub champion_id: i64,
     pub spells: [i64; 2],
+    /// Баллы за историю игрока ([`history_prior`]); нули — истории нет.
+    pub prior: [i32; 5],
 }
 
 /// Роли всех участников (в том же порядке). `classic` — карта Ущелья призывателей (5×5):
@@ -239,7 +280,7 @@ pub fn assign_game(players: &[GamePlayer], classic: bool, hints: &HashMap<String
             .iter()
             .map(|&i| {
                 let p = &players[i];
-                RolePlayer { champion_id: p.champion_id, spells: p.spells, fixed: hints.get(&p.puuid).and_then(|h| position_index(h)) }
+                RolePlayer { champion_id: p.champion_id, spells: p.spells, fixed: hints.get(&p.puuid).and_then(|h| position_index(h)), prior: p.prior }
             })
             .collect();
         let roles = if classic {
@@ -274,7 +315,7 @@ mod tests {
     const BARRIER: i64 = 21;
 
     fn p(champion_id: i64, spells: [i64; 2]) -> RolePlayer {
-        RolePlayer { champion_id, spells, fixed: None }
+        RolePlayer { champion_id, spells, fixed: None, prior: [0; 5] }
     }
 
     fn names(r: &[Option<usize>]) -> Vec<Option<&'static str>> {
@@ -324,6 +365,28 @@ mod tests {
     }
 
     #[test]
+    fn player_history_splits_same_role_champions() {
+        // Гангпланк и Ирелия — оба «верх, затем мид» по таблице, у обоих Телепорт и Флеш.
+        const GANGPLANK: i64 = 41;
+        const IRELIA: i64 = 39;
+        let team = |gp_prior: [i32; 5], ir_prior: [i32; 5]| {
+            vec![
+                RolePlayer { champion_id: GANGPLANK, spells: [FLASH, TELEPORT], fixed: None, prior: gp_prior },
+                RolePlayer { champion_id: IRELIA, spells: [FLASH, TELEPORT], fixed: None, prior: ir_prior },
+                p(LEE_SIN, [FLASH, SMITE]),
+                p(JINX, [FLASH, HEAL]),
+                p(THRESH, [FLASH, EXHAUST]),
+            ]
+        };
+        let mid = |n: usize| -> Vec<(i64, String)> { (0..n).map(|_| (GANGPLANK, "MIDDLE".to_string())).collect() };
+        let top: Vec<(i64, String)> = (0..8).map(|_| (IRELIA, "TOP".to_string())).collect();
+        let r = names(&assign_team(&team(history_prior(GANGPLANK, &mid(6)), history_prior(IRELIA, &top))));
+        assert_eq!(&r[..2], &[Some("MIDDLE"), Some("TOP")]);
+        // Мало игр — истории нет.
+        assert_eq!(history_prior(GANGPLANK, &mid(2)), [0; 5]);
+    }
+
+    #[test]
     fn last_unknown_gets_role_by_elimination() {
         let team = [p(9001, [FLASH, IGNITE]), p(AHRI, [FLASH, IGNITE]), p(LEE_SIN, [FLASH, SMITE]), p(JINX, [FLASH, HEAL]), p(THRESH, [FLASH, EXHAUST])];
         assert_eq!(names(&assign_team(&team))[0], Some("TOP"));
@@ -341,7 +404,7 @@ mod tests {
 
     #[test]
     fn assign_game_uses_hints_and_skips_non_classic_maps() {
-        let mk = |puuid: &str, team_id, champion_id, spells| GamePlayer { puuid: puuid.into(), team_id, champion_id, spells };
+        let mk = |puuid: &str, team_id, champion_id, spells| GamePlayer { puuid: puuid.into(), team_id, champion_id, spells, prior: [0; 5] };
         let players = vec![
             mk("a1", 100, GAREN, [FLASH, TELEPORT]),
             mk("a2", 100, LEE_SIN, [FLASH, SMITE]),

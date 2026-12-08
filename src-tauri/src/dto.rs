@@ -291,6 +291,10 @@ pub struct LiveGameRef {
     #[serde(default)]
     pub queue_id: i32,
     pub participants: Vec<LiveParticipantRef>,
+    /// Порядок загрузки полосок из настроек для роли субъекта: `ally:UTILITY`, `enemy:BOTTOM`, …
+    /// None — порядок по умолчанию (`live::default_order`).
+    #[serde(default)]
+    pub load_order: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

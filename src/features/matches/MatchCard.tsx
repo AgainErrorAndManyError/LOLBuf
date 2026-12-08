@@ -8,6 +8,7 @@ import { cx } from '../../lib/cx';
 import { duration, QUEUE_RU } from '../../lib/format';
 import type { MatchSummaryDto } from '../../lib/types';
 import { MatchDetailsSkeleton } from './MatchDetailsSkeleton';
+import { usePostGame } from '../live/liveState';
 
 // Детали матча — отдельный чанк: рендерятся и грузятся только при раскрытии.
 const MatchDetails = lazy(() => import('./MatchDetails'));
@@ -29,11 +30,22 @@ export function MatchCard({ m }: { m: MatchSummaryDto }) {
   const me = m.me;
   const win = me.win;
   const detailsId = `details-${m.matchId}`;
+  // Только что закончившаяся игра (после перехода с «Текущей игры»): рамка на 12 с.
+  const fresh = usePostGame((s) => s.highlight === m.matchId);
+  useEffect(() => {
+    if (!fresh) return;
+    const t = setTimeout(() => usePostGame.setState({ highlight: null }), 12_000);
+    return () => clearTimeout(t);
+  }, [fresh]);
 
   return (
     <article
-      aria-label={`${win ? 'Победа' : 'Поражение'}, ${QUEUE_RU[m.queueId]}`}
-      className={cx('@container overflow-hidden rounded-[10px] border', win ? 'border-win-line bg-win-tint' : 'border-loss-line bg-loss-tint')}
+      aria-label={`${fresh ? 'Только что: ' : ''}${win ? 'Победа' : 'Поражение'}, ${QUEUE_RU[m.queueId]}`}
+      className={cx(
+        '@container overflow-hidden rounded-[10px] border transition-shadow duration-500',
+        win ? 'border-win-line bg-win-tint' : 'border-loss-line bg-loss-tint',
+        fresh && 'ring-2 ring-brass ring-offset-2 ring-offset-abyss',
+      )}
     >
       <div className="flex cursor-pointer items-stretch" onClick={() => toggle(m.matchId)}>
         <div className={cx(GRID, 'min-w-0 flex-1 py-2')}>

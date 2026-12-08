@@ -2,10 +2,12 @@
 //!
 //! Источников два, оба шлют [`GameEvent`] в один канал:
 //! - клиент LoL (LCU, `crate::lcu`): фазы gameflow, пока клиент подключён;
-//! - опрос spectator-v5 раз в 2 минуты по выбранному аккаунту ([`SpectatorPoller`]) — только когда клиента нет.
+//! - опрос spectator-v5 по выбранному аккаунту ([`SpectatorPoller`], интервал из настроек, по умолчанию 2 мин,
+//!   можно выключить) — только когда клиента нет.
 //!
 //! Обработчик один: снимок LP в начале игры (из клиента — без запросов к Riot, иначе league-v4); после конца —
-//! раз в 60 с ищем матч (до 10 минут), затем синхронизация профиля (новый матч, ранги, снимок LP → ±LP).
+//! ищем матч в Match-V5 (раз в 15 с первые 5 минут, затем раз в 2 минуты), затем синхронизация
+//! профиля (новый матч, ранги, снимок LP → ±LP) и событие `match-ready`: UI переходит на «Статистику».
 //! Повтор события по той же игре (клиент перезапустился посреди игры, оба источника увидели одно и то же)
 //! отсекается журналом последних игр.
 
@@ -25,12 +27,16 @@ use crate::riot::dto::CurrentGame;
 use crate::riot::Priority;
 use crate::state::{Core, LiveEntry};
 
-/// Как часто опрашивать spectator по выбранному аккаунту.
+/// Как часто опрашивать spectator по выбранному аккаунту, если в настройках не задано другое.
 pub const SPECTATOR_INTERVAL: Duration = Duration::from_secs(120);
+/// Чаще раза в минуту не опрашиваем: лимиты ключа общие с остальными загрузками.
+pub const SPECTATOR_MIN: Duration = Duration::from_secs(60);
 /// Ответ spectator считаем свежим столько времени (не запрашиваем повторно).
 pub const LIVE_FRESH: Duration = Duration::from_secs(60);
-const MATCH_POLL_INTERVAL: Duration = Duration::from_secs(60);
-const MATCH_POLL_TRIES: u32 = 10;
+/// Поиск матча после игры: первые 20 попыток раз в 15 с (по логу 2026-12-08 Match-V5 отдавал матч через 10–45 с
+/// после конца), потом раз в 2 минуты — всего около 25 минут.
+const MATCH_POLL_FAST: (u32, Duration) = (20, Duration::from_secs(15));
+const MATCH_POLL_SLOW: (u32, Duration) = (10, Duration::from_secs(120));
 
 /// `match_id` — `EUW1_<gameId>`, `queue_id` — очередь, если источник её знает.
 #[derive(Debug, Clone)]
@@ -161,29 +167,53 @@ async fn handle(core: Arc<Core>, mut rx: mpsc::UnboundedReceiver<GameEvent>) {
     }
 }
 
-/// Раз в 60 с (до 10 минут) ищем матч, затем обновляем профиль: новый матч, ранги, снимок LP «после».
-/// Игрок в клиенте LoL — уровень и ранги берутся из клиента (summoner-v4 и league-v4 не нужны).
+/// Ищем матч в Match-V5 ([`MATCH_POLL_FAST`], затем [`MATCH_POLL_SLOW`]), затем обновляем профиль: новый матч,
+/// ранги, снимок LP «после». Игрок в клиенте LoL — уровень и ранги берутся из клиента (summoner-v4 и league-v4 не нужны).
+/// Матч в базе — UI сразу получает `profile-updated` (лента), а после синхронизации — `match-ready`.
 async fn after_game(core: Arc<Core>, puuid: String, match_id: String) {
-    for attempt in 1..=MATCH_POLL_TRIES {
-        tokio::time::sleep(MATCH_POLL_INTERVAL).await;
+    let tries = MATCH_POLL_FAST.0 + MATCH_POLL_SLOW.0;
+    let mut found = false;
+    for attempt in 1..=tries {
+        let wait = if attempt <= MATCH_POLL_FAST.0 { MATCH_POLL_FAST.1 } else { MATCH_POLL_SLOW.1 };
+        tokio::time::sleep(wait).await;
         if core.db.has_match(&match_id).unwrap_or(false) {
+            found = true;
             break;
         }
         match core.riot.match_by_id(Priority::Live, &match_id).await {
             Ok(Some((raw, m))) => {
-                if let Err(e) = core.db.insert_match(&m, &raw) {
-                    log::warn!("матч {match_id} не сохранён: {e}");
+                match core.db.insert_match(&m, &raw) {
+                    Ok(()) => {
+                        found = true;
+                        log::info!("матч {match_id} есть в Match-V5 (попытка {attempt})");
+                        core.emit_profile_updated(&puuid);
+                    }
+                    Err(e) => log::warn!("матч {match_id} не сохранён: {e}"),
                 }
                 break;
             }
-            Ok(None) => log::info!("матча {match_id} ещё нет (попытка {attempt}/{MATCH_POLL_TRIES})"),
-            Err(AppError::KeyExpired) => return,
+            Ok(None) => log::info!("матча {match_id} ещё нет (попытка {attempt}/{tries})"),
+            Err(AppError::KeyExpired) => {
+                log::warn!("матч {match_id}: ключ Riot API не принят — обновление после игры остановлено");
+                return;
+            }
             Err(e) => log::warn!("поиск матча {match_id}: {e}"),
         }
     }
+    if !found {
+        log::warn!("матч {match_id} так и не появился в Match-V5 за 25 минут — обновляем профиль без него");
+    }
     let local = crate::lcu::post_game_data(&core, &puuid, &match_id).await;
-    if let Err(e) = profile::sync_profile_local(&core, &puuid, Priority::Live, local).await {
-        log::warn!("обновление профиля после игры: {e}");
+    match profile::sync_profile_local(&core, &puuid, Priority::Live, local).await {
+        Ok(r) => log::info!("после игры {match_id}: профиль обновлён, новых матчей {}", r.new_matches),
+        Err(e) => {
+            log::warn!("обновление профиля после игры: {e}");
+            // Матч уже в базе — ленту всё равно перечитать.
+            core.emit_profile_updated(&puuid);
+        }
+    }
+    if let Ok(Some((_, queue))) = core.db.match_start(&match_id) {
+        core.emitter.emit(names::MATCH_READY, json!({ "puuid": puuid, "matchId": match_id, "queueId": queue }));
     }
 }
 
@@ -191,13 +221,14 @@ fn puuid_label(core: &Core, puuid: &str) -> String {
     core.db.account(puuid).ok().flatten().map(|a| a.riot_id()).unwrap_or_else(|| puuid.chars().take(8).collect())
 }
 
-/// Опрос spectator-v5 раз в 2 минуты по выбранному своему аккаунту, пока приложение открыто и клиент LoL
-/// не подключён (с клиентом начало и конец игры известны без запросов к Riot).
+/// Опрос spectator-v5 по выбранному своему аккаунту, пока приложение открыто и клиент LoL не подключён
+/// (с клиентом начало и конец игры известны без запросов к Riot). Интервал — `Core::spectator_interval`
+/// (настройка «Автопоиск текущей игры»); `None` — выключено: игра находится только через клиент LoL или по кнопке.
 pub struct SpectatorPoller;
 
 impl EventSource for SpectatorPoller {
     fn name(&self) -> &'static str {
-        "опрос spectator-v5 (раз в 2 мин, когда клиент LoL не подключён)"
+        "опрос spectator-v5 (по умолчанию раз в 2 мин, когда клиент LoL не подключён)"
     }
 
     fn start(self: Arc<Self>, core: Arc<Core>, _tx: mpsc::UnboundedSender<GameEvent>) {
@@ -205,7 +236,8 @@ impl EventSource for SpectatorPoller {
             // Дать стартовой синхронизации занять очередь первой (у spectator приоритет выше, но спешить некуда).
             tokio::time::sleep(Duration::from_secs(3)).await;
             loop {
-                let puuid = if core.lcu.connected() { None } else { core.selected_own() };
+                let interval = core.spectator_interval();
+                let puuid = if core.lcu.connected() || interval.is_none() { None } else { core.selected_own() };
                 if let Some(puuid) = puuid {
                     let fresh = core.live.lock().unwrap().get(&puuid).is_some_and(|e| e.fetched_at.elapsed() < LIVE_FRESH);
                     if !fresh {
@@ -217,7 +249,9 @@ impl EventSource for SpectatorPoller {
                     }
                 }
                 tokio::select! {
-                    _ = tokio::time::sleep(SPECTATOR_INTERVAL) => {}
+                    // Выключено — спим, пока не поменяют настройку (или аккаунт / клиент LoL).
+                    _ = tokio::time::sleep(interval.unwrap_or(Duration::from_secs(3600))) => {}
+                    _ = core.spectator_settings.notified() => {}
                     _ = core.selection_changed.notified() => {}
                     // Клиент LoL пропал — сразу проверить игру через spectator.
                     _ = core.lcu.changed.notified() => {}

@@ -40,8 +40,8 @@ D:\Project\LolBuff\
     mocks\                фикстуры в форме DTO бэкенда (этап 1)
   src-tauri\src\
     config.rs             загрузка .env, лимиты
-    riot\ratelimit.rs     два окна (1 с / 2 мин) + чтение X-App/Method-Rate-Limit и Retry-After
-    riot\scheduler.rs     приоритетная очередь: P0 интерактив > P1 лайв > P2 профиль > P3 фон сезона
+    riot\ratelimit.rs     два окна (1 с / 2 мин), свои для europe и euw1 + чтение X-App/Method-Rate-Limit и Retry-After
+    riot\scheduler.rs     приоритетная очередь на каждый хост: P0 интерактив > P1 лайв > P2 профиль > P3 фон сезона
     riot\client.rs, dto.rs  account-v1, summoner-v4, league-v4, match-v5, spectator-v5
     db\ (schema.sql, repo.rs)  rusqlite, WAL
     ddragon.rs            версия патча + json ru_RU + иконки → %APPDATA%\LolBuff\cache

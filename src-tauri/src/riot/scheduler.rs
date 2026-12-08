@@ -4,6 +4,8 @@
 //! (автообновление) > P3 фоновая докачка сезона. Очередь всегда отдаёт слот самому срочному ожидающему; кроме того,
 //! P1 и P2 не занимают последние 10%, а P3 — 20% каждого окна: этот запас держим для запросов, которые придут позже.
 //! Без запаса лайв-игра (около сотни запросов разом) заняла бы всё окно 2 мин, и клик пользователя ждал бы его конца.
+//!
+//! Очередь своя у каждого хоста ([`Host`]), как и окна лимита: ждущий `europe` не задерживает `euw1`.
 
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
@@ -13,7 +15,7 @@ use serde::Serialize;
 use tokio::sync::{oneshot, Notify};
 use tokio::time::{sleep_until, Duration, Instant};
 
-use super::ratelimit::{Gate, Limit, RateHeaders, RateLimiter};
+use super::ratelimit::{Gate, Host, Limit, RateHeaders, RateLimiter};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub enum Priority {
@@ -74,7 +76,8 @@ impl Ord for Waiter {
 
 struct State {
     limiter: RateLimiter,
-    queue: BinaryHeap<Waiter>,
+    /// Очереди по хостам, порядок — [`Host::ALL`].
+    queues: [BinaryHeap<Waiter>; 2],
     seq: u64,
     granted: [u64; 4],
 }
@@ -96,6 +99,8 @@ pub struct RateStatus {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct WindowUsage {
+    /// `europe` | `euw1`.
+    pub host: &'static str,
     pub window_secs: u64,
     pub limit: u32,
     pub used: u32,
@@ -109,7 +114,7 @@ pub struct Scheduler {
 impl Scheduler {
     pub fn new(limits: Vec<Limit>) -> Arc<Self> {
         Arc::new(Scheduler {
-            state: Mutex::new(State { limiter: RateLimiter::new(limits), queue: BinaryHeap::new(), seq: 0, granted: [0; 4] }),
+            state: Mutex::new(State { limiter: RateLimiter::new(limits), queues: Default::default(), seq: 0, granted: [0; 4] }),
             notify: Notify::new(),
         })
     }
@@ -135,7 +140,7 @@ impl Scheduler {
             let mut st = self.state.lock().unwrap();
             st.seq += 1;
             let seq = st.seq;
-            st.queue.push(Waiter { prio, seq, method: method.to_string(), tx });
+            st.queues[Host::of(method).index()].push(Waiter { prio, seq, method: method.to_string(), tx });
         }
         self.notify.notify_one();
         // Диспетчер живёт столько же, сколько планировщик: ошибка тут означает остановку приложения.
@@ -152,16 +157,14 @@ impl Scheduler {
         let st = self.state.lock().unwrap();
         let now = Instant::now();
         let mut queued = [0u32; 4];
-        for w in st.queue.iter() {
+        for w in st.queues.iter().flat_map(|q| q.iter()) {
             queued[w.prio as usize] += 1;
         }
+        let windows = |host: Host| {
+            st.limiter.usage(host, now).into_iter().map(move |(l, used)| WindowUsage { host: host.name(), window_secs: l.window.as_secs(), limit: l.count, used })
+        };
         RateStatus {
-            windows: st
-                .limiter
-                .usage(now)
-                .into_iter()
-                .map(|(l, used)| WindowUsage { window_secs: l.window.as_secs(), limit: l.count, used })
-                .collect(),
+            windows: Host::ALL.into_iter().flat_map(windows).collect(),
             queued,
             sent: st.granted,
             total: st.limiter.total_sent(),
@@ -173,25 +176,37 @@ impl Scheduler {
         loop {
             let wake: Option<Instant> = {
                 let mut st = self.state.lock().unwrap();
-                // Отменённые ожидания (задача снята) не должны занимать слоты.
-                while st.queue.peek().is_some_and(|w| w.tx.is_closed()) {
-                    st.queue.pop();
-                }
                 let now = Instant::now();
-                match st.queue.peek() {
-                    None => None,
-                    Some(top) => match st.limiter.gate(&top.method, now, top.prio.reserve_pct()) {
+                let mut wake: Option<Instant> = None;
+                let mut granted = false;
+                // У каждого хоста свой первый в очереди; проспать можно до ближайшего освобождения.
+                for host in Host::ALL {
+                    let i = host.index();
+                    // Отменённые ожидания (задача снята) не должны занимать слоты.
+                    while st.queues[i].peek().is_some_and(|w| w.tx.is_closed()) {
+                        st.queues[i].pop();
+                    }
+                    let Some(top) = st.queues[i].peek() else { continue };
+                    let gate = st.limiter.gate(&top.method, now, top.prio.reserve_pct());
+                    match gate {
                         Gate::Now => {
-                            let w = st.queue.pop().expect("peek");
+                            let w = st.queues[i].pop().expect("peek");
                             st.limiter.record(&w.method, now);
                             st.granted[w.prio as usize] += 1;
                             let _ = w.tx.send(());
-                            continue;
+                            granted = true;
                         }
-                        Gate::After(d) => Some(now + d.max(Duration::from_millis(1))),
-                        Gate::Probe => None,
-                    },
+                        Gate::After(d) => {
+                            let at = now + d.max(Duration::from_millis(1));
+                            wake = Some(wake.map_or(at, |t| t.min(at)));
+                        }
+                        Gate::Probe => {}
+                    }
                 }
+                if granted {
+                    continue;
+                }
+                wake
             };
             match wake {
                 Some(t) => {
@@ -314,6 +329,48 @@ mod tests {
         assert!(waited >= Duration::from_secs(5), "ждали только {waited:?}");
         assert!(waited < Duration::from_secs(6));
         sched.complete("summoner-v4", None);
+    }
+
+    /// Забитое окно `europe` не задерживает `euw1`: у хостов свои окна и очереди.
+    #[tokio::test(start_paused = true)]
+    async fn full_europe_does_not_hold_euw1() {
+        let sched = Scheduler::new(vec![Limit::new(20, 1), Limit::new(100, 120)]);
+        sched.with_limiter(|l| l.assume_synced());
+        sched.start();
+        let start = Instant::now();
+
+        // Лайв-игра: 99 запросов матчей, а приоритету P1 в окне доступно 90.
+        let matches: Vec<_> = (0..99)
+            .map(|_| {
+                let s = sched.clone();
+                tokio::spawn(async move {
+                    s.acquire(Priority::Live, "match-v5.match").await;
+                    s.complete("match-v5.match", None);
+                    Instant::now()
+                })
+            })
+            .collect();
+        tokio::time::sleep(Duration::from_secs(10)).await;
+
+        // Ранги того же приоритета, пришедшие позже, не стоят за матчами.
+        let t = Instant::now();
+        for _ in 0..9 {
+            sched.acquire(Priority::Live, "league-v4.by-puuid").await;
+            sched.complete("league-v4.by-puuid", None);
+        }
+        assert!(Instant::now() - t < Duration::from_secs(1));
+
+        let st = sched.status();
+        let used = |host: &str| st.windows.iter().find(|w| w.host == host && w.window_secs == 120).map(|w| w.used);
+        assert_eq!(used("europe"), Some(90));
+        assert_eq!(used("euw1"), Some(9));
+        assert_eq!(st.queued[Priority::Live as usize], 9, "9 матчей ждут окна europe");
+
+        let mut last = start;
+        for m in matches {
+            last = last.max(m.await.unwrap());
+        }
+        assert!(last - start >= Duration::from_secs(120));
     }
 
     #[tokio::test(start_paused = true)]

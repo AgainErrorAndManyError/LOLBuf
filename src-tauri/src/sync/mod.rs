@@ -49,7 +49,17 @@ pub async fn startup(core: Arc<Core>) {
         Ok(n) => log::info!("перепривязано своих аккаунтов: {n}"),
         Err(e) => log::warn!("проверка PUUID после смены ключа: {e}"),
     }
-    events::start(&core, vec![Arc::new(events::SpectatorPoller)]);
+    // ±LP по новым правилам (2026-12-08): дельты, записанные раньше, могли попасть на соседний матч — пересчёт один раз.
+    if core.db.setting("lp_rules").ok().flatten().as_deref() != Some("2") {
+        for a in core.db.own_accounts().unwrap_or_default() {
+            match lp::rebuild(&core.db, &a.puuid) {
+                Ok(n) => log::info!("±LP пересчитаны для {}: {n}", a.riot_id()),
+                Err(e) => log::warn!("пересчёт ±LP для {}: {e}", a.riot_id()),
+            }
+        }
+        let _ = core.db.set_setting("lp_rules", "2");
+    }
+        events::start(&core, vec![Arc::new(events::SpectatorPoller)]);
     // Клиент LoL — после обработчика событий (игра может уже идти): позиции союзников, автовыбор аккаунта, фазы игры.
     core.add_position_source(Arc::new(crate::lcu::LcuPositions(core.lcu.clone())));
     tokio::spawn(crate::lcu::run(core.clone()));
