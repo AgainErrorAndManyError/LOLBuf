@@ -18,7 +18,7 @@ export function OwnAccountsSettings() {
   return (
     <SettingsGroup
       title="Мои аккаунты"
-      hint="Вкладки в верхней полосе. По своим аккаунтам LolBuff докачивает сезон, считает ±LP и ловит начало игры."
+      hint="Аккаунты, за которыми LolBuff следит сам: каждый — вкладка в верхней полосе. По ним загружается вся история сезона, после каждой ранговой считается ±LP, а начало игры подхватывается автоматически. Чужие профили добавлять не нужно — их открывает поиск."
       aside={
         <button type="button" className="btn btn-secondary h-8 shrink-0 px-3" onClick={() => setAdding(true)}>
           <Plus size={15} strokeWidth={2.25} />
@@ -103,11 +103,8 @@ function AddAccountDialog({ open, onClose }: { open: boolean; onClose: () => voi
   const addOwn = useAddOwnAccount();
   return (
     <Modal open={open} onClose={onClose} title="Добавить свой аккаунт">
-      <div className="p-5">
-        <h2 className="text-lg font-semibold">Добавить свой аккаунт</h2>
-        <p className="mt-1 mb-4 text-sm text-ink-2">
-          Аккаунт появится вкладкой в верхней полосе. Последние 20 игр загрузятся сразу, остальной сезон — в фоне. ±LP начнём считать со следующей игры.
-        </p>
+      <div>
+        <p className="-mt-2 mb-2 text-sm text-ink-3">Последние 20 игр загрузятся сразу, остальной сезон — в фоне. ±LP начнём считать со следующей игры.</p>
         <RiotIdForm
           autoFocus
           submitLabel="Добавить"

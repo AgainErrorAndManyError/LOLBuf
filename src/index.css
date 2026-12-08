@@ -68,6 +68,9 @@
   /* Настройки на всё окно: слой проявляется, содержимое чуть «подъезжает» из глубины. */
   --animate-settings-in: settings-in 220ms cubic-bezier(0.16, 1, 0.3, 1);
   --animate-settings-out: settings-out 140ms ease-in forwards;
+  /* Диалоги по центру (поиск игрока, добавление аккаунта): окно и затемнение фона появляются и уходят плавно. */
+  --animate-modal-in: modal-in 240ms cubic-bezier(0.16, 1, 0.3, 1);
+  --animate-modal-out: modal-out 170ms cubic-bezier(0.4, 0, 1, 1) forwards;
 
   @keyframes reveal {
     from {
@@ -139,6 +142,22 @@
     to {
       opacity: 0;
       transform: scale(0.985);
+    }
+  }
+  @keyframes modal-in {
+    from {
+      opacity: 0;
+      transform: translateY(8px) scale(0.97);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  @keyframes modal-out {
+    to {
+      opacity: 0;
+      transform: translateY(4px) scale(0.98);
     }
   }
   @keyframes rise {
@@ -239,7 +258,27 @@
   }
 
   dialog::backdrop {
-    background: rgb(6 10 16 / 0.62);
+    background: rgb(6 10 16 / 0.55);
+    backdrop-filter: blur(2px);
+    transition: opacity 200ms ease-out;
+  }
+  dialog[open]::backdrop {
+    animation: backdrop-in 240ms ease-out;
+  }
+  dialog[data-closing]::backdrop {
+    opacity: 0;
+    transition-duration: 170ms;
+  }
+  @keyframes backdrop-in {
+    from {
+      opacity: 0;
+    }
+  }
+
+  /* Встроенный «глазик» Edge/WebView2 у полей пароля: свой переключатель уже есть рядом. */
+  input::-ms-reveal,
+  input::-ms-clear {
+    display: none;
   }
 
   img {

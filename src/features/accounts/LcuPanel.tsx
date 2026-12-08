@@ -31,7 +31,7 @@ function useAddFromClient(a: LcuAccountDto | null | undefined) {
   return { add, pending, failed };
 }
 
-/** Блок «Клиент League of Legends» в настройках: подключён ли, кто вошёл, что это даёт. */
+/** Блок «Клиент League of Legends» в панели «Состояние»: подключён ли, кто вошёл, что это даёт. */
 export function LcuSettings() {
   const lcu = useUi((s) => s.lcu);
   const account = lcu?.connected ? lcu.account : null;
@@ -69,11 +69,9 @@ export function LcuSettings() {
         </div>
       )}
       {failed && <p className="mt-1 text-xs text-loss">Не удалось добавить: нет связи с Riot API или ключ не принят.</p>}
-      <p className="mt-2 max-w-[68ch] text-xs text-ink-3">
-        {lcu?.connected
-          ? 'Начало и конец игры, LP до и после неё и роли союзников берём из клиента — без запросов к Riot API.'
-          : 'Запустите League of Legends — LolBuff подключится сам: выберет ваш аккаунт и откроет «Текущую игру» с её началом.'}
-      </p>
+      {lcu?.connected && (
+        <p className="mt-2 max-w-[68ch] text-xs text-ink-3">Начало и конец игры, LP до и после неё и роли союзников берём из клиента — без запросов к Riot API.</p>
+      )}
     </section>
   );
 }

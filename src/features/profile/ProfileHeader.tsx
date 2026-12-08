@@ -17,8 +17,8 @@ export function ProfileHeader({ puuid }: { puuid: string }) {
   return (
     <header className="flex flex-wrap items-center justify-between gap-x-10 gap-y-6 pt-6 pb-5">
       <Identity profile={profile} />
-      {/* Ранг и винрейт, под ними — кнопки профиля на сайтах статистики */}
-      <div className="flex flex-col items-end gap-3">
+      {/* Ранг и винрейт; кнопки профиля на сайтах статистики прижаты к низу шапки */}
+      <div className="flex flex-col items-end justify-between gap-3 self-stretch">
         <HeaderRank entry={profile.solo ?? profile.flex} />
         <SiteLinks account={profile.account} />
       </div>

@@ -44,7 +44,7 @@ export function AppShellSettings() {
             label="Запускать вместе с Windows"
             hint="LolBuff откроется сам при входе в систему."
             checked={s.autostart}
-            onChange={(v) => update({ autostart: v })}
+            onChange={(v) => update(v ? { autostart: true } : { autostart: false, startHidden: false })}
           />
           <Switch
             label="При автозапуске сразу прятать в трей"

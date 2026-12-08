@@ -49,12 +49,12 @@ export type RiotIdProblem = { field: 'gameName' | 'tagLine'; message: string };
 export function validateRiotId(gameName: string, tagLine: string): RiotIdProblem | null {
   const name = gameName.trim();
   const tag = tagLine.trim();
-  if (!name) return { field: 'gameName', message: 'Введите имя игрока, например Aluna' };
+  if (!name) return { field: 'gameName', message: 'Введите имя' };
   if (name.includes('#')) return { field: 'gameName', message: 'В имени не бывает «#» — тег пишется во втором поле' };
   if (len(name) < GAME_NAME_MIN || len(name) > GAME_NAME_MAX)
     return { field: 'gameName', message: `Имя — от ${GAME_NAME_MIN} до ${GAME_NAME_MAX} символов` };
   if (!isValidGameName(name)) return { field: 'gameName', message: 'В имени есть недопустимые символы' };
-  if (!tag) return { field: 'tagLine', message: 'Введите тег — он после «#», например 11111' };
+  if (!tag) return { field: 'tagLine', message: 'Введите тег — он после «#»' };
   if (!isValidTag(tag)) return { field: 'tagLine', message: `Тег — от ${TAG_MIN} до ${TAG_MAX} букв или цифр, без пробелов` };
   return null;
 }

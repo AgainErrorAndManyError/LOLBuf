@@ -9,7 +9,6 @@ import { AppWindow, FlaskConical, Info, KeyRound, Palette, Radio, UserRound, Use
 import type { ComponentType } from 'react';
 import type { SettingsCategory } from '../../app/store';
 import { AppearanceSettings } from '../accounts/AppearanceSettings';
-import { LcuSettings } from '../accounts/LcuPanel';
 import { OwnAccountsSettings } from '../accounts/OwnAccountsSettings';
 import { LiveSearchSettings } from '../live/LiveSearchSettings';
 import { LoadOrderSettings } from '../live/LoadOrderSettings';
@@ -31,7 +30,6 @@ export interface SettingsSection {
 
 export const SECTIONS: SettingsSection[] = [
   { category: 'accounts', id: 'own-accounts', component: OwnAccountsSettings },
-  { category: 'accounts', id: 'lol-client', component: LcuSettings },
   { category: 'riot', id: 'api-key', component: ApiKeySettings },
   { category: 'riot', id: 'rate-limits', component: RateLimitSettings },
   { category: 'live', id: 'live-search', component: LiveSearchSettings },
@@ -55,13 +53,13 @@ export interface SettingsCategoryDef {
 }
 
 export const CATEGORIES: SettingsCategoryDef[] = [
-  { id: 'accounts', label: 'Аккаунты', icon: Users, description: 'Свои аккаунты и клиент League of Legends на этом компьютере.' },
+  { id: 'accounts', label: 'Аккаунты', icon: Users, description: 'Свои аккаунты League of Legends.' },
   { id: 'riot', label: 'Riot API', icon: KeyRound, description: 'Ключ, с которым LolBuff обращается к Riot, и лимиты запросов.' },
   {
     id: 'live',
     label: 'Текущая игра',
     icon: Radio,
-    description: 'Как LolBuff находит игру и в каком порядке загружает игроков.',
+    description: 'Как LolBuff находит вашу игру и в каком порядке загружает историю остальных девяти игроков.',
     empty: 'Здесь появятся порядок загрузки игроков и интервал поиска игры через Riot API.',
   },
   {
@@ -73,6 +71,6 @@ export const CATEGORIES: SettingsCategoryDef[] = [
   },
   { id: 'appearance', label: 'Внешний вид', icon: Palette, description: 'Тема, цвет акцента и верхняя панель окна.' },
   { id: 'app', label: 'Приложение', icon: AppWindow, description: 'Что делает крестик, трей и запуск вместе с Windows.' },
-  { id: 'about', label: 'О программе', icon: Info, description: 'Версия, лицензии и уведомление Riot Games.' },
+  { id: 'about', label: 'О программе', icon: Info, description: '' },
   { id: 'mock', label: 'Макет', icon: FlaskConical, description: 'Переключатели состояний для проверки интерфейса на тестовых данных.', previewOnly: true },
 ];

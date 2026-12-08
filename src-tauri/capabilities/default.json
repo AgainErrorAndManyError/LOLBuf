@@ -12,7 +12,7 @@
     "core:window:allow-start-dragging",
     {
       "identifier": "opener:allow-open-url",
-      "allow": [{ "url": "https://op.gg/*" }, { "url": "https://www.leagueofgraphs.com/*" }, { "url": "https://mobalytics.gg/*" }]
+      "allow": [{ "url": "https://op.gg/*" }, { "url": "https://www.leagueofgraphs.com/*" }, { "url": "https://mobalytics.gg/*" }, { "url": "https://developer.riotgames.com/*" }]
     }
   ]
 }
