@@ -10,6 +10,7 @@ import { StatsView } from '../features/profile/StatsView';
 import { Welcome } from '../features/accounts/Welcome';
 import { LcuAccountBanner } from '../features/accounts/LcuPanel';
 import { Titlebar } from '../components/Titlebar';
+import { SettingsScreen } from '../features/settings/SettingsScreen';
 import { useAccounts, useBackendEvents } from './queries';
 import { ScrollContext } from './scroll';
 import { useSubjectPuuid, useUi } from './store';
@@ -20,6 +21,7 @@ export function App() {
   const tab = useUi((s) => s.tab);
   const setKeyStatus = useUi((s) => s.setKeyStatus);
   const selectedPuuid = useUi((s) => s.selectedPuuid);
+  const settingsOpen = useUi((s) => s.settingsOpen);
   const { data: accounts } = useAccounts();
 
   useBackendEvents();
@@ -38,6 +40,8 @@ export function App() {
   return (
     <div className="flex h-full flex-col">
       <Titlebar />
+      {/* Под настройками на всё окно приложение остаётся на месте, но недоступно для фокуса и щелчков. */}
+      <div className="contents" inert={settingsOpen}>
       <AccountBar />
       <ScrollContext.Provider value={scrollEl}>
         <main id="main-scroll" ref={setScrollEl} className="relative min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
@@ -63,6 +67,8 @@ export function App() {
         </main>
         <ScrollTopButton el={scrollEl} />
       </ScrollContext.Provider>
+      </div>
+      <SettingsScreen />
     </div>
   );
 }

@@ -9,6 +9,8 @@ export function Tip({ label, children, side = 'right' }: { label: ReactNode; chi
   const [rect, setRect] = useState<DOMRect | null>(null);
   const show = () => ref.current && setRect(ref.current.getBoundingClientRect());
   const hide = () => setRect(null);
+  // У правого края окна подсказка под кнопкой выравнивается по её правому краю, чтобы не уйти за окно.
+  const nearRight = !!rect && window.innerWidth - (rect.left + rect.width / 2) < 160;
   return (
     <span ref={ref} onMouseEnter={show} onMouseLeave={hide} onFocusCapture={show} onBlurCapture={hide} className="relative inline-flex">
       {children}
@@ -18,9 +20,15 @@ export function Tip({ label, children, side = 'right' }: { label: ReactNode; chi
             role="tooltip"
             className={cx(
               'pointer-events-none fixed z-50 animate-fade rounded-[6px] border border-line bg-abyss px-2.5 py-1.5 text-sm font-medium whitespace-nowrap text-ink shadow-[0_6px_18px_rgb(0_0_0/0.45)]',
-              side === 'right' ? '-translate-y-1/2' : '-translate-x-1/2',
+              side === 'right' ? '-translate-y-1/2' : nearRight ? '' : '-translate-x-1/2',
             )}
-            style={side === 'right' ? { left: rect.right + 12, top: rect.top + rect.height / 2 } : { left: rect.left + rect.width / 2, top: rect.bottom + 8 }}
+            style={
+              side === 'right'
+                ? { left: rect.right + 12, top: rect.top + rect.height / 2 }
+                : nearRight
+                  ? { right: window.innerWidth - rect.right, top: rect.bottom + 8 }
+                  : { left: rect.left + rect.width / 2, top: rect.bottom + 8 }
+            }
           >
             {label}
           </span>,
@@ -134,10 +142,22 @@ export function Modal({ open, onClose, title, children }: { open: boolean; onClo
   );
 }
 
-export function Switch({ checked, onChange, label, hint }: { checked: boolean; onChange: (v: boolean) => void; label: string; hint?: string }) {
+export function Switch({
+  checked,
+  onChange,
+  label,
+  hint,
+  disabled = false,
+}: {
+  checked: boolean;
+  onChange: (v: boolean) => void;
+  label: string;
+  hint?: string;
+  disabled?: boolean;
+}) {
   const id = useId();
   return (
-    <label className="flex cursor-pointer items-start justify-between gap-4 py-2">
+    <label className={cx('flex items-start justify-between gap-4 py-2', disabled ? 'cursor-default opacity-50' : 'cursor-pointer')}>
       <span>
         <span id={`${id}-l`} className="block text-sm text-ink">
           {label}
@@ -154,6 +174,7 @@ export function Switch({ checked, onChange, label, hint }: { checked: boolean; o
         aria-checked={checked}
         aria-labelledby={`${id}-l`}
         aria-describedby={hint ? `${id}-h` : undefined}
+        disabled={disabled}
         onClick={() => onChange(!checked)}
         className={cx('relative mt-0.5 h-5 w-9 shrink-0 rounded-full transition-colors', checked ? 'bg-brass' : 'bg-line')}
       >

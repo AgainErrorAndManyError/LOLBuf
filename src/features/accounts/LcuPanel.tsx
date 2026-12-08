@@ -39,9 +39,9 @@ export function LcuSettings() {
   const phase = lcu?.connected ? lcuPhaseLabel(lcu.phase) || 'главное меню' : '';
 
   return (
-    <section className="mt-4">
-      <h3 className="text-sm font-medium text-ink-2">Клиент League of Legends</h3>
-      <div className="mt-1.5 flex items-center gap-2 text-sm">
+    <section>
+      <h3 className="text-base font-semibold text-ink">Клиент League of Legends</h3>
+      <div className="mt-2 flex items-center gap-2 text-sm">
         <span
           aria-hidden
           className={cx('size-2 shrink-0 rounded-full', lcu?.connected ? (lcu.gameId ? 'bg-brass' : 'bg-win') : 'ring-[1.5px] ring-ink-4 ring-inset')}
@@ -69,7 +69,7 @@ export function LcuSettings() {
         </div>
       )}
       {failed && <p className="mt-1 text-xs text-loss">Не удалось добавить: нет связи с Riot API или ключ не принят.</p>}
-      <p className="mt-2 text-xs text-ink-3">
+      <p className="mt-2 max-w-[68ch] text-xs text-ink-3">
         {lcu?.connected
           ? 'Начало и конец игры, LP до и после неё и роли союзников берём из клиента — без запросов к Riot API. Проверка игры через Riot API раз в 2 минуты выключена.'
           : 'Запустите League of Legends — LolBuff подключится сам: выберет ваш аккаунт и откроет «Текущую игру» с её началом. Пока клиента нет, игру проверяем через Riot API раз в 2 минуты.'}

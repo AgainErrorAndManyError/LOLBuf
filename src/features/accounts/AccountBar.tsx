@@ -3,27 +3,23 @@ import { useEffect, useRef, useState } from 'react';
 import { useAccounts, useLiveGame } from '../../app/queries';
 import { toForeignRef, useUi } from '../../app/store';
 import { useIndicator } from '../../components/misc';
-import { Modal, Popover, Tip } from '../../components/overlay';
+import { Popover, Tip } from '../../components/overlay';
 import { cx } from '../../lib/cx';
 import { profileIcon } from '../../lib/staticData';
 import type { AccountDto } from '../../lib/types';
+import { StatusButton } from '../status/StatusPanel';
 import { RiotIdForm } from './RiotIdForm';
-import { SettingsPanel } from './SettingsPanel';
-import { useAddOwnAccount } from './useAddOwnAccount';
 
 /**
  * Верхняя полоса, как в клиенте Dota: свои аккаунты вкладками (переключение в один клик),
- * открытый чужой профиль — временной вкладкой с крестиком, справа поиск и настройки.
+ * открытый чужой профиль — временной вкладкой с крестиком, справа поиск, «Состояние» и настройки (на весь экран).
  * Добавление своего аккаунта — в настройках: нужно редко, место в полосе отдано вкладкам.
  */
 export function AccountBar() {
   const { data: accounts } = useAccounts();
-  const { selectedPuuid, viewingForeign, foreign, selectOwn, clearOwn, closeForeign, openForeign } = useUi();
-  const [addOpen, setAddOpen] = useState(false);
+  const { selectedPuuid, viewingForeign, foreign, selectOwn, clearOwn, closeForeign, openForeign, settingsOpen, openSettings } = useUi();
   const [searchOpen, setSearchOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const searchBtn = useRef<HTMLButtonElement>(null);
-  const settingsBtn = useRef<HTMLButtonElement>(null);
   // Подложка активной вкладки переезжает между аккаунтами плавно.
   const activeTab = viewingForeign ? (foreign?.puuid ?? '') : (selectedPuuid ?? '');
   const [navRef, box] = useIndicator<HTMLElement>(activeTab);
@@ -78,11 +74,11 @@ export function AccountBar() {
           <Search size={15} strokeWidth={2.25} />
           Найти игрока по Riot ID
         </button>
+        <StatusButton />
         <Tip label="Настройки" side="bottom">
           <button
-            ref={settingsBtn}
             type="button"
-            onClick={() => setSettingsOpen((v) => !v)}
+            onClick={() => openSettings()}
             aria-label="Настройки"
             aria-expanded={settingsOpen}
             className={cx('flex size-9 items-center justify-center rounded-[8px] transition-colors', settingsOpen ? 'bg-raised text-ink' : 'text-ink-3 hover:bg-raised hover:text-ink')}
@@ -92,16 +88,7 @@ export function AccountBar() {
         </Tip>
       </div>
 
-      <AddAccountDialog open={addOpen} onClose={() => setAddOpen(false)} />
       <SearchPopover anchor={searchBtn.current} open={searchOpen} onClose={() => setSearchOpen(false)} />
-      <Popover anchor={settingsBtn.current} open={settingsOpen} onClose={() => setSettingsOpen(false)} label="Настройки" align="end" stretch className="w-[372px]">
-        <SettingsPanel
-          onAddAccount={() => {
-            setSettingsOpen(false);
-            setAddOpen(true);
-          }}
-        />
-      </Popover>
     </header>
   );
 }
@@ -153,34 +140,6 @@ function AccountTab({
         </button>
       )}
     </div>
-  );
-}
-
-function AddAccountDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const addOwn = useAddOwnAccount();
-  return (
-    <Modal open={open} onClose={onClose} title="Добавить свой аккаунт">
-      <div className="p-5">
-        <h2 className="text-lg font-semibold">Добавить свой аккаунт</h2>
-        <p className="mt-1 mb-4 text-sm text-ink-2">
-          Аккаунт появится вкладкой в верхней полосе. Последние 20 игр загрузятся сразу, остальной сезон — в фоне. ±LP начнём считать со следующей игры.
-        </p>
-        <RiotIdForm
-          autoFocus
-          submitLabel="Добавить"
-          pendingLabel="Ищем…"
-          secondary={
-            <button type="button" className="btn btn-ghost" onClick={onClose}>
-              Отмена
-            </button>
-          }
-          onFound={async (a) => {
-            await addOwn(a);
-            onClose();
-          }}
-        />
-      </div>
-    </Modal>
   );
 }
 

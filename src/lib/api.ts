@@ -4,6 +4,7 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import * as db from '../mocks/db';
+import * as mockSettings from '../mocks/settings';
 import {
   liveFormsState,
   liveGameView,
@@ -15,7 +16,11 @@ import {
 import { CHAMPIONS, DDRAGON_VERSION, ITEMS, KEYSTONES, RUNE_STYLES, RUNES, SHARDS, SPELLS } from '../mocks/static';
 import type {
   AccountDto,
+  ApiSettingsDto,
   ApiStatusDto,
+  AppInfoDto,
+  AppSettingsDto,
+  KeySaveDto,
   BackendStatusDto,
   ChampionQueueGroup,
   ChampionSeasonStatDto,
@@ -347,9 +352,10 @@ export function onSyncProgress(cb: (e: SyncProgressDto) => void): () => void {
   return subscribe('sync-progress', cb);
 }
 
-/** Событие `rate-status`: занятость окон лимита и очередь запросов. */
+/** Событие `rate-status`: занятость окон лимита и очередь запросов. В браузере — имитация раз в секунду. */
 export function onRateStatus(cb: (e: RateStatusDto) => void): () => void {
-  return subscribe('rate-status', cb);
+  if (IN_TAURI) return subscribe('rate-status', cb);
+  return mockSettings.onRateStatus(cb);
 }
 
 /** Игра своего аккаунта началась: клиент LoL (фаза InProgress) или, без клиента, опрос spectator. */
@@ -401,6 +407,75 @@ export const mock = {
   },
   /** Как будто Riot ответил 429 с Retry-After. */
   rateLimited(retryAfterSecs: number) {
+    mockSettings.block(retryAfterSecs);
     for (const cb of rateListeners) cb({ retryAfterSecs, scope: 'application' });
   },
 };
+
+// ——— Настройки: ключ Riot API, лимиты, окно и автозапуск ———
+
+/** Раздел «Riot API»: откуда ключ, его статус и лимиты. Сам ключ бэкенд не отдаёт — только последние 4 символа. */
+export async function getApiSettings(): Promise<ApiSettingsDto> {
+  if (IN_TAURI) return call('get_api_settings');
+  return { ...mockSettings.apiSettings, keyStatus: db.flags.keyExpired ? 'expired' : 'ok', keyReason: db.flags.keyExpired ? 'forbidden' : null };
+}
+
+/** Проверить ключ одним запросом к Riot и, если он принят, сохранить в Диспетчере учётных данных Windows. */
+export async function saveApiKey(key: string): Promise<KeySaveDto> {
+  if (IN_TAURI) return call('save_api_key', { key });
+  await network();
+  const status = mockSettings.checkKey(key);
+  if (status === 'ok') {
+    Object.assign(mockSettings.apiSettings, { keySource: 'settings', keyHint: key.trim().slice(-4) });
+    db.flags.keyExpired = false;
+    emitStatus();
+  }
+  return { status, rebound: 0, retryAfterSecs: null, message: null, settings: await getApiSettings() };
+}
+
+/** Удалить ключ из настроек: дальше работает ключ из .env (если он есть). */
+export async function forgetApiKey(): Promise<ApiSettingsDto> {
+  if (IN_TAURI) return call('forget_api_key');
+  await local();
+  const env = mockSettings.apiSettings.envKeyUsable;
+  Object.assign(mockSettings.apiSettings, { keySource: env ? 'env' : 'none', keyHint: env ? '7f3a' : null });
+  return getApiSettings();
+}
+
+/** Лимиты запросов; null — вернуть значение из .env (или 20 / 100). */
+export async function setRateLimits(perSecond: number | null, per2min: number | null): Promise<ApiSettingsDto> {
+  if (IN_TAURI) return call('set_rate_limits', { perSecond, per2min });
+  await local();
+  const s = mockSettings.apiSettings;
+  Object.assign(s, {
+    ratePerSecond: perSecond ?? s.defaultRatePerSecond,
+    ratePer2min: per2min ?? s.defaultRatePer2min,
+    ratesFromSettings: perSecond != null || per2min != null,
+  });
+  return getApiSettings();
+}
+
+/** Раздел «Приложение»: крестик, автозапуск с Windows, «сразу в трей». */
+export async function getAppSettings(): Promise<AppSettingsDto> {
+  if (IN_TAURI) return call('get_app_settings');
+  return { ...mockSettings.appSettings };
+}
+
+export async function setAppSettings(settings: AppSettingsDto): Promise<AppSettingsDto> {
+  if (IN_TAURI) return call('set_app_settings', { settings });
+  await local();
+  Object.assign(mockSettings.appSettings, settings);
+  return { ...mockSettings.appSettings };
+}
+
+/** Версия и папка данных — для «О программе». */
+export async function getAppInfo(): Promise<AppInfoDto> {
+  if (IN_TAURI) return call('get_app_info');
+  return { version: '0.1.0', tauriVersion: '2.13.0', dataDir: 'C:\\Users\\Player\\AppData\\Roaming\\LolBuff' };
+}
+
+/** Состояние лимитов прямо сейчас (дальше — событие `rate-status`). */
+export async function getRateStatus(): Promise<RateStatusDto> {
+  if (IN_TAURI) return (await call<BackendStatusDto>('get_backend_status')).rate;
+  return mockSettings.rateStatus();
+}

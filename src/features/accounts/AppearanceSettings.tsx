@@ -15,9 +15,9 @@ export function AppearanceSettings() {
 
   return (
     <>
-      <section className="mt-4">
-        <h3 className="text-sm font-medium text-ink-2">Тема</h3>
-        <div className="mt-2 grid grid-cols-3 gap-2" role="radiogroup" aria-label="Тема">
+      <section>
+        <h3 className="text-base font-semibold text-ink">Тема</h3>
+        <div className="mt-3 grid max-w-[600px] grid-cols-3 gap-2.5 md:grid-cols-5" role="radiogroup" aria-label="Тема">
           {THEMES.map((t) => {
             const on = theme === t.id;
             return (
@@ -48,10 +48,10 @@ export function AppearanceSettings() {
         </div>
       </section>
 
-      <section className="mt-4">
-        <h3 className="text-sm font-medium text-ink-2">Цвет акцента</h3>
-        <p className="mt-0.5 text-xs text-ink-3">Кнопки, выделение и «я» в матчах. Можно взять цвет темы или свой.</p>
-        <div className="mt-2 flex flex-wrap gap-1.5" role="radiogroup" aria-label="Цвет акцента">
+      <section>
+        <h3 className="text-base font-semibold text-ink">Цвет акцента</h3>
+        <p className="mt-1 text-sm text-ink-3">Кнопки, выделение и «я» в матчах. Можно взять цвет темы или свой.</p>
+        <div className="mt-3 flex flex-wrap gap-1.5" role="radiogroup" aria-label="Цвет акцента">
           <button
             type="button"
             role="radio"
@@ -79,10 +79,10 @@ export function AppearanceSettings() {
         </div>
       </section>
 
-      <section className="mt-4">
-        <h3 className="text-sm font-medium text-ink-2">Верхняя панель окна</h3>
-        <p className="mt-0.5 text-xs text-ink-3">Полоса с названием и кнопками «свернуть», «развернуть», «закрыть».</p>
-        <div className="mt-2 flex flex-wrap gap-1.5" role="radiogroup" aria-label="Цвет верхней панели">
+      <section>
+        <h3 className="text-base font-semibold text-ink">Верхняя панель окна</h3>
+        <p className="mt-1 text-sm text-ink-3">Полоса с названием и кнопками «свернуть», «развернуть», «закрыть».</p>
+        <div className="mt-3 flex flex-wrap gap-1.5" role="radiogroup" aria-label="Цвет верхней панели">
           <button
             type="button"
             role="radio"
