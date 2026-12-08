@@ -13,6 +13,7 @@ import { Titlebar } from '../components/Titlebar';
 import { useAccounts, useBackendEvents } from './queries';
 import { ScrollContext } from './scroll';
 import { useSubjectPuuid, useUi } from './store';
+import { useHistoryNav } from './useHistoryNav';
 
 export function App() {
   const [scrollEl, setScrollEl] = useState<HTMLElement | null>(null);
@@ -23,6 +24,7 @@ export function App() {
   const { data: accounts } = useAccounts();
 
   useBackendEvents();
+  useHistoryNav();
 
   // Выбранный свой аккаунт знает и бэкенд: без клиента LoL по нему идёт опрос spectator (раз в 2 мин).
   useEffect(() => {
