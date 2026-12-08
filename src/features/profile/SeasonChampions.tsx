@@ -5,7 +5,7 @@ import { ChampIcon } from '../../components/GameImg';
 import { Collapse, PanelTitle, Skeleton } from '../../components/misc';
 import { Select } from '../../components/Select';
 import { cx } from '../../lib/cx';
-import { dec1, kdaRatio, kdaTone, num, plural } from '../../lib/format';
+import { dec1, kdaRatio, kdaTier, num, plural } from '../../lib/format';
 import { championName } from '../../lib/staticData';
 import type { ChampionQueueGroup, ChampionSeasonStatDto } from '../../lib/types';
 
@@ -18,6 +18,17 @@ const GROUPS: { value: ChampionQueueGroup; label: string }[] = [
 
 const SHOWN = 7;
 
+/** Цвет KDA по ступеням, как на op.gg: до 3 — без цвета, 3+ бирюзовый, 4+ синий, 5+ оранжевый. */
+const KDA_CLASS = ['font-semibold text-ink-2', 'font-semibold text-kda-good', 'font-semibold text-win', 'font-bold text-kda-best'] as const;
+
+/** Винрейт: выше 50% — цветом побед, от 60% на 5+ играх — оранжевым; ниже 50% — без цвета. */
+function winrateClass(wr: number, games: number): string {
+  if (wr >= 0.6 && games >= 5) return 'font-bold text-kda-best';
+  if (wr > 0.5) return 'font-semibold text-win';
+  if (wr === 0.5) return 'font-semibold text-ink';
+  return 'font-semibold text-ink-2';
+}
+
 export function SeasonChampions({ puuid }: { puuid: string }) {
   const [group, setGroup] = useState<ChampionQueueGroup>('ranked');
   const [all, setAll] = useState(false);
@@ -29,7 +40,6 @@ export function SeasonChampions({ puuid }: { puuid: string }) {
 
   const renderRow = (c: ChampionSeasonStatDto) => {
     const ratio = kdaRatio(c.avgKills, c.avgDeaths, c.avgAssists);
-    const tone = kdaTone(ratio);
     const wr = c.wins / c.games;
     return (
       <li key={c.championId} className="grid grid-cols-[32px_minmax(0,1fr)_auto_54px] items-center gap-3 px-4 py-2 hover:bg-raised/50">
@@ -43,15 +53,17 @@ export function SeasonChampions({ puuid }: { puuid: string }) {
           </div>
         </div>
         <div className="text-center">
-          <div className={cx('text-sm font-semibold', tone === 'great' ? 'text-brass' : tone === 'good' ? 'text-win' : 'text-ink-2')}>
-            {ratio.toFixed(2).replace('.', ',')}:1
+          <div className={cx('text-sm', KDA_CLASS[kdaTier(ratio)])} title="KDA: (убийства + помощь) / смерти">
+            {c.avgDeaths === 0 ? 'Без смертей' : `${ratio.toFixed(2).replace('.', ',')}:1`}
           </div>
           <div className="text-xs text-ink-3">
             {dec1(c.avgKills)} / {dec1(c.avgDeaths)} / {dec1(c.avgAssists)}
           </div>
         </div>
         <div className="text-right">
-          <div className={cx('text-sm font-semibold', wr >= 0.6 && c.games >= 10 ? 'text-brass' : 'text-ink')}>{Math.round(wr * 100)}%</div>
+          <div className={cx('text-sm', winrateClass(wr, c.games))} title={`Побед: ${c.wins} из ${c.games}`}>
+            {Math.round(wr * 100)}%
+          </div>
           <div className="text-xs text-ink-3">
             {c.games} {plural(c.games, ['игра', 'игры', 'игр'])}
           </div>

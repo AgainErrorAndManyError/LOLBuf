@@ -9,6 +9,7 @@ import { cx } from '../../lib/cx';
 import { profileIcon } from '../../lib/staticData';
 import type { AccountDto, BackendStatusDto } from '../../lib/types';
 import { AppearanceSettings } from './AppearanceSettings';
+import { SiteLinksSettings } from '../profile/SiteLinksSettings';
 import { LcuSettings } from './LcuPanel';
 import { LiveSearchSettings } from '../live/LiveSearchSettings';
 import { LoadOrderSettings } from '../live/LoadOrderSettings';
@@ -47,6 +48,8 @@ export function SettingsPanel({ onAddAccount }: { onAddAccount: () => void }) {
       <LoadOrderSettings />
 
       <AppearanceSettings />
+
+      <SiteLinksSettings />
 
       {!IN_TAURI && (
       <section className="mt-4">

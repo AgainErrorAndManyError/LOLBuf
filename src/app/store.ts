@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { AccountDto, KeyStatus, LcuStatusDto, QueueFilter } from '../lib/types';
+import { EMPTY_NAV, currentEntry, navCloseForeign, navGo, navOpenForeign, navRebind, navSelectOwn, navSetTab, type NavHistory } from './history';
 
 export type Tab = 'stats' | 'live';
 
@@ -19,6 +20,10 @@ interface UiState {
   viewingForeign: boolean;
   recentSearches: ForeignRef[];
   tab: Tab;
+  /** Вкладка, на которой каждый профиль был открыт последний раз (см. history.ts). */
+  tabByPuuid: Record<string, Tab>;
+  /** История переходов «профиль + вкладка» для «назад / вперёд». */
+  nav: NavHistory;
   queueFilter: QueueFilter;
   expanded: Record<string, true>;
   keyStatus: KeyStatus;
@@ -35,6 +40,8 @@ interface UiState {
   openForeign: (ref: ForeignRef) => void;
   closeForeign: () => void;
   setTab: (tab: Tab) => void;
+  /** Назад (-1) или вперёд (1) по истории переходов: боковые кнопки мыши, Alt+← / Alt+→. */
+  navigate: (delta: -1 | 1) => void;
   setQueueFilter: (f: QueueFilter) => void;
   toggleExpanded: (matchId: string) => void;
   setKeyStatus: (s: KeyStatus) => void;
@@ -53,6 +60,8 @@ export const useUi = create<UiState>()(
       viewingForeign: false,
       recentSearches: [],
       tab: 'stats',
+      tabByPuuid: {},
+      nav: EMPTY_NAV,
       // По умолчанию — Соло/Дуо: главное, ради чего открывают статистику.
       queueFilter: 'solo',
       expanded: {},
@@ -61,18 +70,24 @@ export const useUi = create<UiState>()(
       lcu: null,
       dismissedLcu: [],
 
-      selectOwn: (puuid) => set({ selectedPuuid: puuid, viewingForeign: false, expanded: {} }),
-      clearOwn: () => set({ selectedPuuid: null, viewingForeign: false, tab: 'stats', expanded: {} }),
+      // Профиль открывается на той вкладке, где был последний раз; каждый переход пишется в историю (history.ts).
+      selectOwn: (puuid) => set((s) => ({ ...navSelectOwn(s, puuid), expanded: {} })),
+      clearOwn: () => set({ selectedPuuid: null, viewingForeign: false, tab: 'stats', tabByPuuid: {}, nav: EMPTY_NAV, expanded: {} }),
       openForeign: (ref) =>
         set((s) => ({
-          foreign: ref,
-          viewingForeign: true,
-          tab: 'stats',
+          ...navOpenForeign(s, ref),
           expanded: {},
           recentSearches: [ref, ...s.recentSearches.filter((r) => r.puuid !== ref.puuid)].slice(0, 5),
         })),
-      closeForeign: () => set({ foreign: null, viewingForeign: false, expanded: {} }),
-      setTab: (tab) => set({ tab }),
+      closeForeign: () => set((s) => ({ ...navCloseForeign(s), expanded: {} })),
+      setTab: (tab) => set((s) => navSetTab(s, tab)),
+      navigate: (delta) =>
+        set((s) => {
+          const next = navGo(s, delta);
+          if (next === s) return s;
+          // Раскрытые матчи сбрасываем, только когда сменился профиль, а не вкладка.
+          return currentEntry(next)?.puuid === currentEntry(s)?.puuid ? next : { ...next, expanded: {} };
+        }),
       setQueueFilter: (queueFilter) => set({ queueFilter }),
       toggleExpanded: (id) =>
         set((s) => {
@@ -85,6 +100,7 @@ export const useUi = create<UiState>()(
       bumpLiveEpoch: () => set((s) => ({ liveEpoch: s.liveEpoch + 1 })),
       rebindPuuid: (from, to) =>
         set((s) => ({
+          ...navRebind(s, from, to),
           selectedPuuid: s.selectedPuuid === from ? to : s.selectedPuuid,
           foreign: s.foreign?.puuid === from ? { ...s.foreign, puuid: to } : s.foreign,
           recentSearches: s.recentSearches.map((r) => (r.puuid === from ? { ...r, puuid: to } : r)),

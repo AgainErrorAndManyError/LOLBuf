@@ -61,6 +61,14 @@ export function kdaTone(ratio: number): 'great' | 'good' | 'plain' {
   return 'plain';
 }
 
+/** Ступень KDA, как на op.gg: 0 — до 3, 1 — от 3, 2 — от 4, 3 — от 5 (и игры без смертей). */
+export function kdaTier(ratio: number): 0 | 1 | 2 | 3 {
+  if (ratio >= 5) return 3;
+  if (ratio >= 4) return 2;
+  if (ratio >= 3) return 1;
+  return 0;
+}
+
 export const QUEUE_RU: Record<QueueId, string> = {
   420: 'Соло/Дуо',
   440: 'Флекс',

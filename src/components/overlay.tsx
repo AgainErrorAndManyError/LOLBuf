@@ -110,7 +110,7 @@ export function Popover({
   );
 }
 
-/** Модальный диалог на нативном <dialog>: фокус, Esc и фон — от браузера. */
+/** Модальный диалог на нативном <dialog>: фокус, Esc и фон — от браузера. Фон под диалогом размыт. */
 export function Modal({ open, onClose, title, children }: { open: boolean; onClose: () => void; title: string; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -127,7 +127,7 @@ export function Modal({ open, onClose, title, children }: { open: boolean; onClo
         if (e.target === ref.current) onClose();
       }}
       aria-label={title}
-      className="m-auto w-[min(440px,calc(100vw-32px))] rounded-[12px] border border-line bg-panel p-0 text-ink shadow-[0_24px_64px_rgb(0_0_0/0.55)] open:animate-reveal"
+      className="m-auto w-[min(440px,calc(100vw-32px))] rounded-[12px] border border-line bg-panel p-0 text-ink shadow-[0_24px_64px_rgb(0_0_0/0.55)] open:animate-reveal backdrop:backdrop-blur-[6px]"
     >
       {open && children}
     </dialog>
