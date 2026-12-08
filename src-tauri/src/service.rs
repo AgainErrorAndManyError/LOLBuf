@@ -13,10 +13,13 @@ use std::sync::Arc;
 use serde::Serialize;
 use tokio::task::JoinSet;
 
+use crate::config::{ApiKey, KeySource, RATE_PER_2MIN_MAX, RATE_PER_SECOND_MAX};
 use crate::db::{filter_queues, group_queues, now_ms, StatRow};
 use crate::dto::*;
 use crate::emit::names;
 use crate::error::{AppError, AppResult};
+use crate::riot::client::{encode_segment, KeyProbe, Route};
+use crate::riot::dto::RiotAccount;
 use crate::riot::scheduler::RateStatus;
 use crate::riot::Priority;
 use crate::state::Core;
@@ -397,6 +400,137 @@ pub async fn reload_env(core: &Arc<Core>) -> AppResult<ApiStatusDto> {
         core.backfill_wakeup.notify_one();
     }
     Ok(ApiStatusDto { key_status: status, reason })
+}
+
+// ——— Настройки: ключ Riot API и лимиты ———
+
+/// Раздел настроек «Riot API». Сам ключ не отдаём: только откуда он и его последние 4 символа.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiSettingsDto {
+    pub key_source: KeySource,
+    pub key_hint: Option<String>,
+    pub key_status: &'static str,
+    pub key_reason: Option<&'static str>,
+    /// Имя записи в Диспетчере учётных данных Windows.
+    pub credential_target: String,
+    pub env_path: Option<String>,
+    /// В `.env` тоже есть ключ: на него вернёмся, если удалить ключ из настроек.
+    pub env_key_usable: bool,
+    pub rate_per_second: u32,
+    pub rate_per_2min: u32,
+    pub rates_from_settings: bool,
+    /// К этим значениям сбрасывает «По умолчанию» (`.env` или 20 / 100).
+    pub default_rate_per_second: u32,
+    pub default_rate_per_2min: u32,
+    pub max_rate_per_second: u32,
+    pub max_rate_per_2min: u32,
+}
+
+pub fn api_settings(core: &Arc<Core>) -> ApiSettingsDto {
+    let cfg = core.cfg();
+    let st = api_status(core);
+    ApiSettingsDto {
+        key_source: cfg.key_source,
+        key_hint: cfg.api_key.hint(),
+        key_status: st.key_status,
+        key_reason: st.reason,
+        credential_target: crate::secret::target(),
+        env_path: cfg.env_path.as_ref().map(|p| p.display().to_string()),
+        env_key_usable: cfg.env_key_usable,
+        rate_per_second: cfg.rate_per_second,
+        rate_per_2min: cfg.rate_per_2min,
+        rates_from_settings: cfg.rates_from_settings,
+        default_rate_per_second: cfg.env_rate_per_second,
+        default_rate_per_2min: cfg.env_rate_per_2min,
+        max_rate_per_second: RATE_PER_SECOND_MAX,
+        max_rate_per_2min: RATE_PER_2MIN_MAX,
+    }
+}
+
+/// Итог «Сохранить ключ».
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeySaveDto {
+    /// ok | invalid (не похоже на ключ) | unauthorized (401) | forbidden (403) | rate_limited (429) | network
+    pub status: &'static str,
+    /// Сколько своих аккаунтов перепривязано (ключ другого проекта Riot).
+    pub rebound: usize,
+    pub retry_after_secs: Option<u64>,
+    pub message: Option<String>,
+    pub settings: ApiSettingsDto,
+}
+
+/// Новый ключ из настроек: проверить одним запросом и, если Riot его принял, сохранить в Диспетчере учётных данных
+/// и сразу пустить в работу. Не принят — ничего не меняем: старый ключ остаётся.
+///
+/// Запрос — account-v1 by-riot-id выбранного своего аккаунта: он же показывает, не из другого ли проекта ключ
+/// (тогда PUUID своих аккаунтов другие и их надо перепривязать, как при «Перечитать»). Без своих аккаунтов —
+/// lol-status-v4 (состояние сервера EUW).
+pub async fn save_api_key(core: &Arc<Core>, key: &str) -> AppResult<KeySaveDto> {
+    let key = ApiKey::new(key);
+    let fail = |status, retry_after_secs, message| KeySaveDto { status, rebound: 0, retry_after_secs, message, settings: api_settings(core) };
+    if !key.is_usable() {
+        return Ok(fail("invalid", None, None));
+    }
+    let own = rebind::own_for_check(core)?;
+    let first = own.first().cloned();
+    let probe = match &first {
+        Some(a) => {
+            let path = format!("/riot/account/v1/accounts/by-riot-id/{}/{}", encode_segment(&a.game_name), encode_segment(&a.tag));
+            core.riot.probe_key(&key, Route::Europe, "account-v1.by-riot-id", &path).await
+        }
+        None => core.riot.probe_key(&key, Route::Euw1, "lol-status-v4", "/lol/status/v4/platform-data").await,
+    };
+    let body = match probe {
+        KeyProbe::Ok(body) => body,
+        KeyProbe::Unauthorized => return Ok(fail("unauthorized", None, None)),
+        KeyProbe::Forbidden => return Ok(fail("forbidden", None, None)),
+        KeyProbe::RateLimited(secs) => return Ok(fail("rate_limited", Some(secs), None)),
+        KeyProbe::Failed(msg) => return Ok(fail("network", None, Some(msg))),
+    };
+
+    crate::secret::write(key.expose()).map_err(|e| AppError::internal(format!("Не удалось сохранить ключ в Диспетчере учётных данных Windows: {e}")))?;
+    core.apply_key(key, KeySource::Settings);
+    core.riot.confirm_key();
+    log::info!("ключ Riot API из настроек проверен и сохранён ({})", crate::secret::target());
+    core.emitter.emit(names::API_STATUS, serde_json::json!({ "keyStatus": "ok", "reason": null }));
+
+    let mut rebound = 0;
+    if let (Some(a), Some(body)) = (&first, body) {
+        match serde_json::from_slice::<RiotAccount>(&body) {
+            Ok(acc) if acc.puuid != a.puuid => match rebind::rebind_own(core, &own, a, &acc.puuid, Priority::Interactive).await {
+                Ok(n) => rebound = n,
+                Err(e) => log::warn!("перепривязка после смены ключа: {e}"),
+            },
+            Ok(_) => {}
+            Err(e) => log::warn!("проверка ключа: ответ account-v1 не разобран: {e}"),
+        }
+    }
+    core.backfill_wakeup.notify_one();
+    Ok(KeySaveDto { status: "ok", rebound, retry_after_secs: None, message: None, settings: api_settings(core) })
+}
+
+/// Удалить ключ из настроек: дальше работает ключ из `.env` (если он есть), он проверяется как при «Перечитать».
+pub async fn forget_api_key(core: &Arc<Core>) -> AppResult<ApiSettingsDto> {
+    crate::secret::delete().map_err(|e| AppError::internal(format!("Не удалось удалить ключ из Диспетчера учётных данных Windows: {e}")))?;
+    log::info!("ключ Riot API удалён из настроек");
+    if let Err(e) = reload_env(core).await {
+        log::warn!("проверка ключа из .env: {e}");
+    }
+    Ok(api_settings(core))
+}
+
+/// Лимиты в настройках. `None` — значение из `.env` (или по умолчанию).
+pub fn set_rate_limits(core: &Arc<Core>, per_second: Option<u32>, per_2min: Option<u32>) -> AppResult<ApiSettingsDto> {
+    if per_second.is_some_and(|n| !(1..=RATE_PER_SECOND_MAX).contains(&n)) {
+        return Err(AppError::internal(format!("Лимит в секунду — от 1 до {RATE_PER_SECOND_MAX}")));
+    }
+    if per_2min.is_some_and(|n| !(1..=RATE_PER_2MIN_MAX).contains(&n)) {
+        return Err(AppError::internal(format!("Лимит за 2 минуты — от 1 до {RATE_PER_2MIN_MAX}")));
+    }
+    core.set_rate_limits(per_second, per_2min)?;
+    Ok(api_settings(core))
 }
 
 pub fn select_account(core: &Arc<Core>, puuid: &str) -> AppResult<()> {

@@ -9,7 +9,9 @@ pub mod emit;
 pub mod error;
 pub mod lcu;
 pub mod riot;
+pub mod secret;
 pub mod service;
+pub mod shell;
 pub mod state;
 pub mod sync;
 
@@ -61,7 +63,9 @@ pub fn run() {
         log::error!("сбой: {info}");
         default_hook(info);
     }));
-    tauri::Builder::default()
+    shell::single_instance(tauri::Builder::default())
+        .plugin(shell::autostart_plugin())
+        .on_window_event(shell::on_window_event)
         // Иконки Data Dragon / CommunityDragon из локального кэша: http://dd.localhost/cdn/... и /cdragon/...
         .register_asynchronous_uri_scheme_protocol("dd", |ctx, request, responder| {
             let path = request.uri().path().to_string();
@@ -86,6 +90,8 @@ pub fn run() {
             // Ядро создаётся внутри рантайма Tauri: диспетчер лимитов и фоновые задачи живут в нём.
             let core = tauri::async_runtime::block_on(async move { Core::init(emitter) })?;
             app.manage(core.clone());
+            // Трей и окно: при автозапуске с «сразу в трей» окно не показывается.
+            shell::setup(app, &core)?;
             tauri::async_runtime::spawn(sync::startup(core));
             Ok(())
         })
@@ -113,6 +119,13 @@ pub fn run() {
             commands::reload_env,
             commands::get_backend_status,
             commands::get_lcu_status,
+            commands::get_api_settings,
+            commands::save_api_key,
+            commands::forget_api_key,
+            commands::set_rate_limits,
+            commands::get_app_settings,
+            commands::set_app_settings,
+            commands::get_app_info,
         ])
         .run(tauri::generate_context!())
         .expect("ошибка запуска LolBuff");

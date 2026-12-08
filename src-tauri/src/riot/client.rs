@@ -82,6 +82,33 @@ fn header(h: &HeaderMap, name: &str) -> Option<String> {
     h.get(name).and_then(|v| v.to_str().ok()).map(str::to_string)
 }
 
+fn rate_headers(status: u16, h: &HeaderMap) -> RateHeaders {
+    RateHeaders {
+        status,
+        app_limit: header(h, "x-app-rate-limit"),
+        app_count: header(h, "x-app-rate-limit-count"),
+        method_limit: header(h, "x-method-rate-limit"),
+        method_count: header(h, "x-method-rate-limit-count"),
+        retry_after: header(h, "retry-after").and_then(|v| v.trim().parse().ok()),
+        limit_type: header(h, "x-rate-limit-type"),
+    }
+}
+
+/// Итог проверки нового ключа одним запросом (настройки → «Сохранить»).
+#[derive(Debug)]
+pub enum KeyProbe {
+    /// Ключ принят. Тело ответа (None — 404: ключ рабочий, но запрошенного нет).
+    Ok(Option<Vec<u8>>),
+    /// 401: ключ не дошёл или записан с ошибкой.
+    Unauthorized,
+    /// 403: ключ истёк или недействителен.
+    Forbidden,
+    /// 429: лимит; проверить можно позже.
+    RateLimited(u64),
+    /// Нет связи или неожиданный ответ.
+    Failed(String),
+}
+
 impl RiotClient {
     pub fn new(sched: Arc<Scheduler>, key: ApiKey, emitter: Arc<dyn Emitter>) -> Self {
         let http = reqwest::Client::builder()
@@ -130,11 +157,11 @@ impl RiotClient {
         }
         if old != new && !ok {
             let what = match reason {
-                REASON_MISSING => "в .env нет ключа RIOT_API_KEY",
+                REASON_MISSING => "ключ Riot API не задан (ни в настройках, ни в .env)",
                 REASON_401 => "Riot API ответил 401: ключ не передан или повреждён",
                 _ => "Riot API ответил 403: ключ истёк или недействителен",
             };
-            log::warn!("{what} — обновите .env и нажмите «Перечитать»");
+            log::warn!("{what} — введите новый ключ в настройках (раздел «Riot API»)");
         }
     }
 
@@ -163,16 +190,7 @@ impl RiotClient {
                 }
             };
             let status = resp.status().as_u16();
-            let h = resp.headers();
-            let rh = RateHeaders {
-                status,
-                app_limit: header(h, "x-app-rate-limit"),
-                app_count: header(h, "x-app-rate-limit-count"),
-                method_limit: header(h, "x-method-rate-limit"),
-                method_count: header(h, "x-method-rate-limit-count"),
-                retry_after: header(h, "retry-after").and_then(|v| v.trim().parse().ok()),
-                limit_type: header(h, "x-rate-limit-type"),
-            };
+            let rh = rate_headers(status, resp.headers());
             self.sched.complete(method, Some(&rh));
             log::info!(
                 "riot #{n} {} {method} {path} -> {status} ({} ms){}",
@@ -222,6 +240,48 @@ impl RiotClient {
             }
         }
         Err(AppError::RateLimited)
+    }
+
+    /// Один запрос с ключом-кандидатом, не трогая текущий ключ и его статус. Через планировщик (P0):
+    /// лимиты общие, а у нового ключа того же проекта и счётчик тот же.
+    pub async fn probe_key(&self, key: &ApiKey, route: Route, method: &'static str, path: &str) -> KeyProbe {
+        let url = format!("{}{}", route.host(), path);
+        self.sched.acquire(Priority::Interactive, method).await;
+        let n = self.requests.fetch_add(1, Ordering::Relaxed) + 1;
+        let t0 = std::time::Instant::now();
+        let resp = match self.http.get(&url).header("X-Riot-Token", key.expose()).send().await {
+            Ok(r) => r,
+            Err(e) => {
+                self.sched.complete(method, None);
+                let msg = e.without_url().to_string();
+                log::warn!("riot #{n} проверка ключа {method}: сеть: {msg}");
+                return KeyProbe::Failed(msg);
+            }
+        };
+        let status = resp.status().as_u16();
+        let rh = rate_headers(status, resp.headers());
+        self.sched.complete(method, Some(&rh));
+        log::info!("riot #{n} проверка ключа {method} -> {status} ({} ms)", t0.elapsed().as_millis());
+        match status {
+            200 => match resp.bytes().await {
+                Ok(b) => KeyProbe::Ok(Some(b.to_vec())),
+                Err(e) => KeyProbe::Failed(e.without_url().to_string()),
+            },
+            404 => KeyProbe::Ok(None),
+            401 => KeyProbe::Unauthorized,
+            403 => KeyProbe::Forbidden,
+            429 => {
+                let secs = rh.retry_after.unwrap_or(1).max(1);
+                self.emitter.emit(names::RATE_LIMITED, json!({ "retryAfterSecs": secs, "scope": rh.limit_type.as_deref().unwrap_or("service") }));
+                KeyProbe::RateLimited(secs)
+            }
+            _ => KeyProbe::Failed(format!("Riot API ответил {status}")),
+        }
+    }
+
+    /// Ключ только что проверен и принят.
+    pub fn confirm_key(&self) {
+        self.set_key_state(true, REASON_NONE);
     }
 
     pub async fn get_json<T: DeserializeOwned>(&self, prio: Priority, route: Route, method: &'static str, path: &str) -> AppResult<Option<T>> {

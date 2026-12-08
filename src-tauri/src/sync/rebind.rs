@@ -12,6 +12,7 @@
 
 use std::sync::Arc;
 
+use crate::db::AccountRow;
 use crate::error::{AppError, AppResult};
 use crate::riot::Priority;
 use crate::state::Core;
@@ -44,12 +45,18 @@ pub async fn relink(core: &Arc<Core>, puuid: &str, prio: Priority) -> AppResult<
     Ok(Some(acc.puuid))
 }
 
-/// Проверить, что ключ из того же проекта, что и PUUID в базе. Возвращает число перепривязанных своих аккаунтов.
-/// Обычно 1 запрос; без своих аккаунтов — 0.
-pub async fn check_key_project(core: &Arc<Core>, prio: Priority) -> AppResult<usize> {
+/// Свои аккаунты в порядке проверки: выбранный первым.
+pub fn own_for_check(core: &Arc<Core>) -> AppResult<Vec<AccountRow>> {
     let mut own = core.db.own_accounts()?;
     let selected = core.selected_own();
     own.sort_by_key(|a| Some(&a.puuid) != selected.as_ref());
+    Ok(own)
+}
+
+/// Проверить, что ключ из того же проекта, что и PUUID в базе. Возвращает число перепривязанных своих аккаунтов.
+/// Обычно 1 запрос; без своих аккаунтов — 0.
+pub async fn check_key_project(core: &Arc<Core>, prio: Priority) -> AppResult<usize> {
+    let own = own_for_check(core)?;
     for a in own.iter().take(CHECK_TRIES) {
         let Some(acc) = core.riot.account_by_riot_id(prio, &a.game_name, &a.tag).await? else {
             continue;
@@ -57,18 +64,24 @@ pub async fn check_key_project(core: &Arc<Core>, prio: Priority) -> AppResult<us
         if acc.puuid == a.puuid {
             return Ok(0);
         }
-        log::warn!("ключ Riot API из другого проекта: PUUID своих аккаунтов сменились — перепривязываю {} акк.", own.len());
-        core.rebind(&a.puuid, &acc.puuid)?;
-        let mut n = 1;
-        for b in own.iter().filter(|b| b.puuid != a.puuid) {
-            match relink(core, &b.puuid, prio).await {
-                Ok(Some(_)) => n += 1,
-                Ok(None) => {}
-                Err(AppError::KeyExpired) => return Err(AppError::KeyExpired),
-                Err(e) => log::warn!("перепривязка {}: {e}", b.riot_id()),
-            }
-        }
-        return Ok(n);
+        return rebind_own(core, &own, a, &acc.puuid, prio).await;
     }
     Ok(0)
+}
+
+/// Свой аккаунт `first` сверен с ключом, и PUUID у него другой: ключ из другого проекта. Перепривязать его
+/// и остальные свои по Riot ID (по запросу на каждый). Возвращает число перепривязанных.
+pub async fn rebind_own(core: &Arc<Core>, own: &[AccountRow], first: &AccountRow, new_puuid: &str, prio: Priority) -> AppResult<usize> {
+    log::warn!("ключ Riot API из другого проекта: PUUID своих аккаунтов сменились — перепривязываю {} акк.", own.len());
+    core.rebind(&first.puuid, new_puuid)?;
+    let mut n = 1;
+    for b in own.iter().filter(|b| b.puuid != first.puuid) {
+        match relink(core, &b.puuid, prio).await {
+            Ok(Some(_)) => n += 1,
+            Ok(None) => {}
+            Err(AppError::KeyExpired) => return Err(AppError::KeyExpired),
+            Err(e) => log::warn!("перепривязка {}: {e}", b.riot_id()),
+        }
+    }
+    Ok(n)
 }

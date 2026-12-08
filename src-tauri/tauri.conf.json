@@ -21,7 +21,8 @@
         "decorations": false,
         "shadow": false,
         "center": true,
-        "maximized": true
+        "maximized": true,
+        "visible": false
       }
     ],
     "security": {

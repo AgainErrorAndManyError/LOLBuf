@@ -8,7 +8,8 @@ use tauri::State;
 
 use crate::dto::*;
 use crate::error::AppError;
-use crate::service::{self, BackendStatusDto};
+use crate::service::{self, ApiSettingsDto, BackendStatusDto, KeySaveDto};
+use crate::shell::{self, AppInfoDto, AppSettingsDto};
 use crate::state::Core;
 
 type Res<T> = Result<T, AppError>;
@@ -128,4 +129,46 @@ pub async fn get_backend_status(core: Ctx<'_>) -> Res<BackendStatusDto> {
 #[tauri::command]
 pub async fn get_lcu_status(core: Ctx<'_>) -> Res<LcuStatusDto> {
     Ok(core.lcu.status())
+}
+
+// ——— Настройки ———
+
+/// Раздел «Riot API»: откуда ключ, его статус, лимиты. Сам ключ не отдаётся.
+#[tauri::command]
+pub async fn get_api_settings(core: Ctx<'_>) -> Res<ApiSettingsDto> {
+    Ok(service::api_settings(&core))
+}
+
+/// Проверить ключ одним запросом и, если Riot его принял, сохранить в Диспетчере учётных данных Windows.
+#[tauri::command]
+pub async fn save_api_key(core: Ctx<'_>, key: String) -> Res<KeySaveDto> {
+    service::save_api_key(&core, &key).await
+}
+
+/// Удалить ключ из настроек — вернуться к ключу из `.env`.
+#[tauri::command]
+pub async fn forget_api_key(core: Ctx<'_>) -> Res<ApiSettingsDto> {
+    service::forget_api_key(&core).await
+}
+
+/// Лимиты запросов; null — из `.env` (или по умолчанию).
+#[tauri::command]
+pub async fn set_rate_limits(core: Ctx<'_>, per_second: Option<u32>, per_2min: Option<u32>) -> Res<ApiSettingsDto> {
+    service::set_rate_limits(&core, per_second, per_2min)
+}
+
+/// Раздел «Приложение»: крестик, автозапуск, «сразу в трей».
+#[tauri::command]
+pub async fn get_app_settings(app: tauri::AppHandle, core: Ctx<'_>) -> Res<AppSettingsDto> {
+    Ok(shell::settings(&app, &core))
+}
+
+#[tauri::command]
+pub async fn set_app_settings(app: tauri::AppHandle, core: Ctx<'_>, settings: AppSettingsDto) -> Res<AppSettingsDto> {
+    shell::apply(&app, &core, &settings)
+}
+
+#[tauri::command]
+pub async fn get_app_info() -> Res<AppInfoDto> {
+    Ok(shell::info())
 }
