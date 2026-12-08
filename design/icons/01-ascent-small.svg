@@ -1,8 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
-  <defs><linearGradient id="tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#243041"/><stop offset="1" stop-color="#0c121b"/></linearGradient></defs>
-  <g class="tile"><rect width="256" height="256" rx="48" fill="url(#tile)"/></g>
-  <g class="glyph">
-    <path class="t3" fill="#a47c37" d="M128 112 192 176V224L128 160 64 224V176Z"/>
-    <path fill="#e8bd66" d="M128 32 192 96V144L128 80 64 144V96Z"/>
-  </g>
-</svg>
