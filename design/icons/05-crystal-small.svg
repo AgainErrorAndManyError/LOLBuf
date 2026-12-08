@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <g class="glyph" transform="rotate(16 128 128)">
+    <path class="hide-mono" d="M128 24 196 68V188L128 232 60 188V68Z" fill="#0c121b" stroke="#0c121b" stroke-width="30" stroke-linejoin="round"/>
+    <path fill="#fbe4ad" d="M128 24 128 68H60Z"/>
+    <path class="t2" fill="#e9c26d" d="M128 24 196 68H128Z"/>
+    <path class="t2" fill="#e4b85f" d="M60 68H128V188H60Z"/>
+    <path class="t3" fill="#b3853a" d="M128 68H196V188H128Z"/>
+    <path class="t3" fill="#9c712d" d="M60 188H128V232Z"/>
+    <path class="t4" fill="#76541e" d="M128 188H196L128 232Z"/>
+  </g>
+</svg>
