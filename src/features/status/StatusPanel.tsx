@@ -43,7 +43,7 @@ export function StatusButton() {
 
   return (
     <>
-      <Tip label={label} side="bottom">
+      <Tip label={label} side="bottom" off={open}>
         <button
           ref={btn}
           type="button"

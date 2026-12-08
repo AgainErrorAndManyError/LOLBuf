@@ -4,7 +4,18 @@ import { cx } from '../lib/cx';
 import { usePresence } from './misc';
 
 /** Короткая подсказка к кнопке. position: fixed — не обрезается прокруткой. */
-export function Tip({ label, children, side = 'right' }: { label: ReactNode; children: ReactElement; side?: 'right' | 'bottom' }) {
+/** off — не показывать подсказку (например, пока открыта панель этой кнопки: иначе подсказка ляжет поверх неё). */
+export function Tip({
+  label,
+  children,
+  side = 'right',
+  off = false,
+}: {
+  label: ReactNode;
+  children: ReactElement;
+  side?: 'right' | 'bottom';
+  off?: boolean;
+}) {
   const ref = useRef<HTMLSpanElement>(null);
   const [rect, setRect] = useState<DOMRect | null>(null);
   const show = () => ref.current && setRect(ref.current.getBoundingClientRect());
@@ -15,6 +26,7 @@ export function Tip({ label, children, side = 'right' }: { label: ReactNode; chi
     <span ref={ref} onMouseEnter={show} onMouseLeave={hide} onFocusCapture={show} onBlurCapture={hide} className="relative inline-flex">
       {children}
       {rect &&
+        !off &&
         createPortal(
           <span
             role="tooltip"
