@@ -1,8 +1,6 @@
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useEffect, useState } from 'react';
-import { useUi } from '../app/store';
 import { IN_TAURI } from '../lib/api';
-import { lcuPhaseLabel } from '../lib/lcu';
 
 type Win = ReturnType<typeof getCurrentWindow>;
 
@@ -55,7 +53,6 @@ export function Titlebar() {
         />
       </svg>
       <span className="titlebar-title">LolBuff</span>
-      <LcuIndicator />
       <div className="titlebar-controls">
         <button type="button" className="tb-btn" onClick={act((w) => w.minimize())} aria-label="Свернуть" tabIndex={-1}>
           <span className="tb-glyph">{''}</span>
@@ -74,20 +71,5 @@ export function Titlebar() {
         </button>
       </div>
     </header>
-  );
-}
-
-/** Клиент LoL в рамке окна: «подключён» (с фазой, если она важна), «не найден». Подробности — в настройках. */
-function LcuIndicator() {
-  const lcu = useUi((s) => s.lcu);
-  if (!lcu) return null;
-  const phase = lcu.connected ? lcuPhaseLabel(lcu.phase) : '';
-  const inGame = lcu.connected && !!lcu.gameId;
-  const text = !lcu.connected ? 'Клиент LoL не найден' : phase ? `Клиент LoL · ${phase}` : 'Клиент LoL подключён';
-  return (
-    <span className="titlebar-lcu" data-state={inGame ? 'game' : lcu.connected ? 'on' : 'off'} role="status" aria-live="polite">
-      <span className="titlebar-lcu-dot" aria-hidden />
-      {text}
-    </span>
   );
 }

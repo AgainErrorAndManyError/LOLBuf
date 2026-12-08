@@ -10,7 +10,7 @@ use serde_json::json;
 use tokio::sync::{mpsc, Notify};
 use tokio::time::Instant;
 
-use crate::config::{data_dir, Config};
+use crate::config::{data_dir, ApiKey, Config, KeySource, Stored};
 use crate::db::Db;
 use crate::ddragon::DDragon;
 use crate::dto::SyncProgressDto;
@@ -22,6 +22,35 @@ use crate::riot::{RiotClient, Scheduler};
 use crate::sync::events::GameEvent;
 use crate::sync::live::LiveHub;
 use crate::sync::roles::PositionSource;
+
+/// Поведение окна (настройки → «Приложение»). Хранится в таблице `settings`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ShellSettings {
+    /// Крестик прячет окно в трей, а не закрывает приложение.
+    pub close_to_tray: bool,
+    /// При автозапуске с Windows не показывать окно — сразу в трей.
+    pub start_hidden: bool,
+}
+
+impl ShellSettings {
+    fn load(db: &Db) -> Self {
+        let flag = |k: &str| db.setting(k).ok().flatten().is_some_and(|v| v == "1");
+        ShellSettings { close_to_tray: flag("close_to_tray"), start_hidden: flag("start_hidden") }
+    }
+}
+
+/// Ключ (Диспетчер учётных данных) и лимиты (таблица `settings`), сохранённые в настройках приложения.
+fn read_stored(db: &Db) -> Stored {
+    let api_key = match crate::secret::read() {
+        Ok(k) => k.map(ApiKey::new),
+        Err(e) => {
+            log::warn!("ключ из Диспетчера учётных данных не прочитан: {e}");
+            None
+        }
+    };
+    let num = |k: &str| db.setting(k).ok().flatten().and_then(|v| v.trim().parse::<u32>().ok());
+    Stored { api_key, rate_per_second: num("rate_per_second"), rate_per_2min: num("rate_per_2min") }
+}
 
 /// Последний ответ spectator по игроку.
 #[derive(Clone)]
@@ -60,18 +89,26 @@ pub struct Core {
     spectator_secs: AtomicU64,
     /// Интервал поменяли — разбудить опрос.
     pub spectator_settings: Notify,
+    /// Трей и автозапуск.
+    pub shell: RwLock<ShellSettings>,
 }
 
 impl Core {
     /// Создать ядро. Нужен рантайм tokio (запускается диспетчер лимитов).
     pub fn init(emitter: Arc<dyn Emitter>) -> AppResult<Arc<Core>> {
-        let config = Config::load();
         let dir = data_dir();
         std::fs::create_dir_all(&dir)?;
+        let db = Db::open(&dir.join("lolbuff.db"))?;
+        let mut config = Config::load();
+        config.apply_stored(&read_stored(&db));
         log::info!(
             ".env: {}; ключ {}; лимиты {}/1 с и {}/2 мин; сезон с {} ; докачка {}",
             config.env_path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "не найден".into()),
-            if config.api_key.is_usable() { "задан" } else { "НЕ задан" },
+            match config.key_source {
+                KeySource::Settings => "из настроек",
+                KeySource::Env => "из .env",
+                KeySource::Missing => "НЕ задан",
+            },
             config.rate_per_second,
             config.rate_per_2min,
             config.season_start_ms,
@@ -81,7 +118,6 @@ impl Core {
                 (true, None) => "без ограничений".to_string(),
             }
         );
-        let db = Db::open(&dir.join("lolbuff.db"))?;
         let sched = Scheduler::new(limits_of(&config));
         sched.start();
         let riot = RiotClient::new(sched, config.api_key.clone(), emitter.clone());
@@ -91,6 +127,7 @@ impl Core {
             .setting(SPECTATOR_SETTING)?
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(crate::sync::events::SPECTATOR_INTERVAL.as_secs());
+        let shell = ShellSettings::load(&db);
         Ok(Arc::new(Core {
             config: RwLock::new(config),
             db,
@@ -109,6 +146,7 @@ impl Core {
             lcu: Arc::new(LcuState::default()),
             spectator_secs: AtomicU64::new(spectator_secs),
             spectator_settings: Notify::new(),
+            shell: RwLock::new(shell),
         }))
     }
 
@@ -120,14 +158,49 @@ impl Core {
         self.config.read().unwrap().season_start_ms
     }
 
-    /// «Перечитать .env»: новый ключ и лимиты без перезапуска.
+    /// «Перечитать»: `.env` и настройки приложения заново — новый ключ и лимиты без перезапуска.
     pub fn reload_config(&self) -> Config {
-        let cfg = Config::load();
+        let mut cfg = Config::load();
+        cfg.apply_stored(&read_stored(&self.db));
         self.riot.set_key(cfg.api_key.clone());
         self.riot.scheduler().with_limiter(|l| l.set_config_limits(limits_of(&cfg)));
         *self.config.write().unwrap() = cfg.clone();
         log::info!("конфиг перечитан: ключ {}", if cfg.api_key.is_usable() { "задан" } else { "НЕ задан" });
         cfg
+    }
+
+    /// Ключ из настроек (уже проверен и сохранён в Диспетчере учётных данных) — сразу в работу.
+    pub fn apply_key(&self, key: ApiKey, source: KeySource) {
+        self.riot.set_key(key.clone());
+        let mut cfg = self.config.write().unwrap();
+        cfg.api_key = key;
+        cfg.key_source = source;
+    }
+
+    /// Лимиты из настроек; `None` — вернуть значение из `.env` (или по умолчанию). Журнал отправок сохраняется.
+    pub fn set_rate_limits(&self, per_second: Option<u32>, per_2min: Option<u32>) -> AppResult<Config> {
+        let text = |n: Option<u32>| n.map(|n| n.to_string()).unwrap_or_default();
+        self.db.set_setting("rate_per_second", &text(per_second))?;
+        self.db.set_setting("rate_per_2min", &text(per_2min))?;
+        let mut cfg = self.config.write().unwrap();
+        cfg.rate_per_second = per_second.unwrap_or(cfg.env_rate_per_second);
+        cfg.rate_per_2min = per_2min.unwrap_or(cfg.env_rate_per_2min);
+        cfg.rates_from_settings = per_second.is_some() || per_2min.is_some();
+        self.riot.scheduler().with_limiter(|l| l.set_config_limits(limits_of(&cfg)));
+        log::info!("лимиты из настроек: {}/1 с и {}/2 мин", cfg.rate_per_second, cfg.rate_per_2min);
+        Ok(cfg.clone())
+    }
+
+    pub fn shell(&self) -> ShellSettings {
+        *self.shell.read().unwrap()
+    }
+
+    pub fn set_shell(&self, s: ShellSettings) -> AppResult<()> {
+        let flag = |b: bool| if b { "1" } else { "0" };
+        self.db.set_setting("close_to_tray", flag(s.close_to_tray))?;
+        self.db.set_setting("start_hidden", flag(s.start_hidden))?;
+        *self.shell.write().unwrap() = s;
+        Ok(())
     }
 
     pub fn sync_lock(&self, puuid: &str) -> Arc<tokio::sync::Mutex<()>> {

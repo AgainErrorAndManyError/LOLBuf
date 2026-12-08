@@ -385,3 +385,50 @@ export interface BackendStatusDto {
   backfillLimit: number | null;
   dataDir: string;
 }
+
+// ——— Настройки (полноэкранные): Riot API, приложение, «О программе» ———
+
+/** Откуда ключ Riot API: настройки (Диспетчер учётных данных Windows), .env или ниоткуда. */
+export type KeySource = 'settings' | 'env' | 'none';
+
+export interface ApiSettingsDto {
+  keySource: KeySource;
+  /** Последние 4 символа ключа. Сам ключ из бэкенда не приходит. */
+  keyHint: string | null;
+  keyStatus: KeyStatus;
+  keyReason: KeyProblem | null;
+  /** Имя записи в Диспетчере учётных данных Windows. */
+  credentialTarget: string;
+  envPath: string | null;
+  envKeyUsable: boolean;
+  ratePerSecond: number;
+  ratePer2min: number;
+  ratesFromSettings: boolean;
+  defaultRatePerSecond: number;
+  defaultRatePer2min: number;
+  maxRatePerSecond: number;
+  maxRatePer2min: number;
+}
+
+/** Итог «Проверить и сохранить»: ключ проверяется одним запросом, не принят — ничего не меняется. */
+export interface KeySaveDto {
+  status: 'ok' | 'invalid' | 'unauthorized' | 'forbidden' | 'rate_limited' | 'network';
+  /** Сколько своих аккаунтов перепривязано (ключ другого проекта Riot). */
+  rebound: number;
+  retryAfterSecs: number | null;
+  message: string | null;
+  settings: ApiSettingsDto;
+}
+
+export interface AppSettingsDto {
+  closeToTray: boolean;
+  autostart: boolean;
+  startHidden: boolean;
+  autostartError?: string | null;
+}
+
+export interface AppInfoDto {
+  version: string;
+  tauriVersion: string;
+  dataDir: string;
+}

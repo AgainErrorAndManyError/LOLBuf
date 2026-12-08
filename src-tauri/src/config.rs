@@ -1,4 +1,7 @@
-//! Настройки из `.env`: ключ Riot API, лимиты, начало сезона, ограничение фоновой докачки.
+//! Настройки: ключ Riot API, лимиты, начало сезона, ограничение фоновой докачки.
+//!
+//! Ключ и лимиты задаются в настройках приложения ([`Stored`]: ключ — в Диспетчере учётных данных Windows,
+//! лимиты — в таблице `settings`). `.env` — запасной путь для разработки: из него берётся то, чего нет в настройках.
 //!
 //! Где ищется `.env`: в dev-сборке — в корне проекта (на уровень выше `src-tauri`), в release — рядом с exe.
 //! Команда «Перечитать» вызывает [`Config::load`] заново, без перезапуска приложения.
@@ -7,11 +10,16 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
 
+use serde::Serialize;
+
 /// Начало текущего сезона (UTC). Матчи раньше этой даты не качаем и не считаем.
 /// Переопределяется строкой `SEASON_START=YYYY-MM-DD` в `.env`.
 pub const DEFAULT_SEASON_START: &str = "2026-01-08";
 /// Подпись сезона в профиле. Переопределяется `SEASON_NAME=...`.
 pub const DEFAULT_SEASON_NAME: &str = "2026";
+/// Допустимые лимиты в настройках (у Personal API Key — 20 / 1 с и 100 / 2 мин).
+pub const RATE_PER_SECOND_MAX: u32 = 500;
+pub const RATE_PER_2MIN_MAX: u32 = 100_000;
 
 /// Ключ Riot API. Никогда не печатается: `Debug` показывает только звёздочки.
 #[derive(Clone, Default)]
@@ -32,6 +40,35 @@ impl ApiKey {
         let k = self.0.as_str();
         !k.is_empty() && k.starts_with("RGAPI-") && !k.trim_start_matches("RGAPI-").chars().all(|c| c == '0' || c == '-')
     }
+
+    /// Последние 4 символа — чтобы в настройках было видно, какой ключ сохранён. Сам ключ не показываем.
+    pub fn hint(&self) -> Option<String> {
+        let chars: Vec<char> = self.0.chars().collect();
+        (self.is_usable() && chars.len() > 10).then(|| chars[chars.len() - 4..].iter().collect())
+    }
+}
+
+/// Откуда взят ключ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KeySource {
+    /// Настройки приложения (Диспетчер учётных данных Windows).
+    Settings,
+    /// `.env` или переменная окружения `RIOT_API_KEY`.
+    Env,
+    /// Ключа нет.
+    #[default]
+    #[serde(rename = "none")]
+    Missing,
+}
+
+/// Сохранённое в настройках приложения: ключ (из Диспетчера учётных данных) и лимиты (таблица `settings`).
+/// Важнее `.env`.
+#[derive(Debug, Clone, Default)]
+pub struct Stored {
+    pub api_key: Option<ApiKey>,
+    pub rate_per_second: Option<u32>,
+    pub rate_per_2min: Option<u32>,
 }
 
 impl fmt::Debug for ApiKey {
@@ -54,6 +91,14 @@ pub struct Config {
     pub backfill_limit: Option<u32>,
     /// Откуда прочитан `.env` (None — файл не найден).
     pub env_path: Option<PathBuf>,
+    pub key_source: KeySource,
+    /// В `.env` (или `RIOT_API_KEY` окружения) есть рабочий ключ — на него вернёмся, если удалить ключ из настроек.
+    pub env_key_usable: bool,
+    /// Лимиты из `.env` или по умолчанию — к ним сбрасывает «По умолчанию».
+    pub env_rate_per_second: u32,
+    pub env_rate_per_2min: u32,
+    /// Лимиты заданы в настройках приложения.
+    pub rates_from_settings: bool,
 }
 
 impl Default for Config {
@@ -67,6 +112,11 @@ impl Default for Config {
             backfill_enabled: true,
             backfill_limit: None,
             env_path: None,
+            key_source: KeySource::Missing,
+            env_key_usable: false,
+            env_rate_per_second: 20,
+            env_rate_per_2min: 100,
+            rates_from_settings: false,
         }
     }
 }
@@ -99,7 +149,27 @@ impl Config {
                 cfg.api_key = ApiKey::new(v);
             }
         }
+        cfg.env_key_usable = cfg.api_key.is_usable();
+        cfg.key_source = if cfg.env_key_usable { KeySource::Env } else { KeySource::Missing };
+        cfg.env_rate_per_second = cfg.rate_per_second;
+        cfg.env_rate_per_2min = cfg.rate_per_2min;
         cfg
+    }
+
+    /// Настройки приложения поверх `.env`: ключ из настроек важнее ключа из `.env`, лимиты — тоже.
+    pub fn apply_stored(&mut self, s: &Stored) {
+        if let Some(k) = s.api_key.as_ref().filter(|k| k.is_usable()) {
+            self.api_key = k.clone();
+            self.key_source = KeySource::Settings;
+        }
+        if let Some(n) = s.rate_per_second.filter(|n| (1..=RATE_PER_SECOND_MAX).contains(n)) {
+            self.rate_per_second = n;
+            self.rates_from_settings = true;
+        }
+        if let Some(n) = s.rate_per_2min.filter(|n| (1..=RATE_PER_2MIN_MAX).contains(n)) {
+            self.rate_per_2min = n;
+            self.rates_from_settings = true;
+        }
     }
 
     fn apply(&mut self, vars: &HashMap<String, String>) {
@@ -224,5 +294,52 @@ mod tests {
         assert!(k.is_usable());
         assert_eq!(format!("{k:?}"), "ApiKey(***)");
         assert!(!ApiKey::new("RGAPI-00000000-0000-0000-0000-000000000000").is_usable());
+        assert_eq!(k.hint().as_deref(), Some("90ab"));
+        assert_eq!(ApiKey::new("").hint(), None);
+    }
+
+    fn env_cfg(key: &str) -> Config {
+        let mut c = Config::default();
+        c.apply(&parse_env(&format!("RIOT_API_KEY={key}\nRATE_LIMIT_PER_SECOND=10\n")));
+        c.env_key_usable = c.api_key.is_usable();
+        c.key_source = if c.env_key_usable { KeySource::Env } else { KeySource::Missing };
+        c.env_rate_per_second = c.rate_per_second;
+        c.env_rate_per_2min = c.rate_per_2min;
+        c
+    }
+
+    #[test]
+    fn stored_key_wins_over_env() {
+        let mut c = env_cfg("RGAPI-11111111-aaaa-bbbb-cccc-1234567890ab");
+        c.apply_stored(&Stored { api_key: Some(ApiKey::new("RGAPI-22222222-aaaa-bbbb-cccc-1234567890cd")), ..Default::default() });
+        assert_eq!(c.key_source, KeySource::Settings);
+        assert_eq!(c.api_key.hint().as_deref(), Some("90cd"));
+        assert!(c.env_key_usable);
+        // Лимиты в настройках не заданы — остаются из .env.
+        assert_eq!((c.rate_per_second, c.rate_per_2min), (10, 100));
+        assert!(!c.rates_from_settings);
+    }
+
+    #[test]
+    fn env_is_fallback() {
+        let mut c = env_cfg("RGAPI-11111111-aaaa-bbbb-cccc-1234567890ab");
+        c.apply_stored(&Stored::default());
+        assert_eq!(c.key_source, KeySource::Env);
+        let mut none = env_cfg("");
+        none.apply_stored(&Stored { api_key: Some(ApiKey::new("мусор")), ..Default::default() });
+        assert_eq!(none.key_source, KeySource::Missing);
+        assert!(!none.api_key.is_usable());
+    }
+
+    #[test]
+    fn stored_limits_override_env_within_bounds() {
+        let mut c = env_cfg("");
+        c.apply_stored(&Stored { rate_per_second: Some(15), rate_per_2min: Some(0), ..Default::default() });
+        assert_eq!((c.rate_per_second, c.rate_per_2min), (15, 100));
+        assert!(c.rates_from_settings);
+        assert_eq!((c.env_rate_per_second, c.env_rate_per_2min), (10, 100));
+        let mut big = env_cfg("");
+        big.apply_stored(&Stored { rate_per_second: Some(RATE_PER_SECOND_MAX + 1), ..Default::default() });
+        assert_eq!(big.rate_per_second, 10);
     }
 }

@@ -5,6 +5,9 @@ import { EMPTY_NAV, currentEntry, navCloseForeign, navGo, navOpenForeign, navReb
 
 export type Tab = 'stats' | 'live';
 
+/** Разделы полноэкранных настроек (src/features/settings/registry.tsx). */
+export type SettingsCategory = 'accounts' | 'riot' | 'live' | 'profile' | 'appearance' | 'app' | 'about' | 'mock';
+
 /** Профиль, открытый не из своего списка (поиск или клик по нику). */
 export interface ForeignRef {
   puuid: string;
@@ -33,6 +36,9 @@ interface UiState {
   lcu: LcuStatusDto | null;
   /** Аккаунты из клиента, которые предлагали добавить и получили «Не сейчас». */
   dismissedLcu: string[];
+  /** Настройки на весь экран: открыты ли и какой раздел. */
+  settingsOpen: boolean;
+  settingsCategory: SettingsCategory;
 
   selectOwn: (puuid: string) => void;
   /** Своих аккаунтов не осталось. */
@@ -50,6 +56,9 @@ interface UiState {
   rebindPuuid: (from: string, to: string) => void;
   setLcu: (s: LcuStatusDto) => void;
   dismissLcu: (puuid: string) => void;
+  /** Открыть настройки (на прошлом разделе или на указанном). */
+  openSettings: (category?: SettingsCategory) => void;
+  closeSettings: () => void;
 }
 
 export const useUi = create<UiState>()(
@@ -69,6 +78,8 @@ export const useUi = create<UiState>()(
       liveEpoch: 0,
       lcu: null,
       dismissedLcu: [],
+      settingsOpen: false,
+      settingsCategory: 'accounts',
 
       // Профиль открывается на той вкладке, где был последний раз; каждый переход пишется в историю (history.ts).
       selectOwn: (puuid) => set((s) => ({ ...navSelectOwn(s, puuid), expanded: {} })),
@@ -107,6 +118,8 @@ export const useUi = create<UiState>()(
         })),
       setLcu: (lcu) => set({ lcu }),
       dismissLcu: (puuid) => set((s) => ({ dismissedLcu: [...s.dismissedLcu.filter((p) => p !== puuid), puuid].slice(-20) })),
+      openSettings: (category) => set((s) => ({ settingsOpen: true, settingsCategory: category ?? s.settingsCategory })),
+      closeSettings: () => set({ settingsOpen: false }),
     }),
     {
       name: 'lolbuff.ui',

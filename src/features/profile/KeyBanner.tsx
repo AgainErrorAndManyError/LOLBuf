@@ -18,21 +18,22 @@ export function ApiBanner() {
 const KEY_TEXT: Record<KeyProblem, { title: string; body: string }> = {
   missing: {
     title: 'Нет ключа Riot API',
-    body: 'В .env нет RIOT_API_KEY. Впишите ключ и нажмите «Перечитать». Пока показываем сохранённые данные.',
+    body: 'Введите ключ в настройках — LolBuff сразу проверит его одним запросом. Пока показываем сохранённые данные.',
   },
   unauthorized: {
     title: 'Ключ Riot API не принят',
-    body: 'Riot API ответил 401: ключ не дошёл или записан с ошибкой. Проверьте RIOT_API_KEY в .env и нажмите «Перечитать».',
+    body: 'Riot API ответил 401: ключ не дошёл или записан с ошибкой. Введите его заново в настройках.',
   },
   forbidden: {
-    title: 'Ключ истёк — обнови .env',
-    body: 'Riot API ответил 403: ключ истёк или недействителен. Показываем сохранённые данные, обновление и поиск ждут нового ключа.',
+    title: 'Ключ Riot API истёк',
+    body: 'Riot API ответил 403: ключ истёк или отозван. Показываем сохранённые данные, обновление и поиск ждут нового ключа.',
   },
 };
 
-/** Ключ не принят. Кэш продолжает работать, новые запросы стоят до «Перечитать». */
+/** Ключ не принят. Кэш продолжает работать, новые запросы стоят до нового ключа (настройки → «Riot API»). */
 function KeyBanner() {
   const keyStatus = useUi((s) => s.keyStatus);
+  const openSettings = useUi((s) => s.openSettings);
   const [reason, setReason] = useState<KeyProblem>('forbidden');
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -52,9 +53,12 @@ function KeyBanner() {
           <p className="text-sm font-semibold text-ink">{text.title}</p>
           <p className="text-xs text-ink-2">{failed ? 'Не удалось проверить ключ: нет связи с Riot API. Попробуйте ещё раз.' : text.body}</p>
         </div>
+        <button type="button" className="btn btn-primary" onClick={() => openSettings('riot')}>
+          Ввести новый ключ
+        </button>
         <button
           type="button"
-          className="btn btn-secondary"
+          className="btn btn-ghost"
           disabled={pending}
           onClick={async () => {
             setPending(true);
@@ -70,7 +74,7 @@ function KeyBanner() {
           }}
         >
           {pending && <LoaderCircle size={14} className="animate-spin-slow" />}
-          {pending ? 'Перечитываем…' : 'Перечитать'}
+          {pending ? 'Проверяем…' : 'Проверить снова'}
         </button>
       </div>
     </div>
